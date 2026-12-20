@@ -1143,6 +1143,7 @@ function segPopup(seg, latlng) {
   box.appendChild(el('div', null, r ? SRC[r.src] + (r.vias ? ' über ' + r.vias.length + ' Zwischenpunkt(e)' : '') : 'Wird noch berechnet.'));
   if (r && r.note) box.appendChild(el('div', 'muted', r.note));
   if (r) box.appendChild(el('div', 'muted', 'Fixiert: wird nicht mehr von selbst neu berechnet.'));
+  box.appendChild(el('div', 'muted', 'Falsche Strecke? „Über Punkte führen“ und einen Punkt auf die richtige Strecke setzen. Für kleine Korrekturen „Verlauf bearbeiten“.'));
   if (seg.mode === 'bus' || seg.mode === 'tram' || seg.mode === 'ubahn') {
     const row = el('div', 'linerow');
     const inp = el('input');
@@ -1166,8 +1167,8 @@ function segPopup(seg, latlng) {
   }
   const b = el('div', 'btns');
   b.append(
-    btn('Verlauf bearbeiten', () => { map.closePopup(); startShape(seg); }, 'small primary'),
-    btn('Über Punkte führen', () => { map.closePopup(); startVia(seg); }),
+    btn('Über Punkte führen', () => { map.closePopup(); startVia(seg); }, 'small primary'),
+    btn('Verlauf bearbeiten', () => { map.closePopup(); startShape(seg); }),
     btn('Von Hand zeichnen', () => { map.closePopup(); startDraw(seg); }),
     btn('Als Luftlinie', () => {
       const A = state.places[seg.k1], B = state.places[seg.k2];
@@ -1230,6 +1231,7 @@ function orient(seg, pts) {
 }
 function drawEditMarks() {
   editLayer.clearLayers();
+  if (edit.ghost) L.polyline(edit.ghost, { color: '#56636e', weight: 3, opacity: .7, dashArray: '4 6', interactive: false }).addTo(editLayer);
   if (edit.mode === 'draw') {
     const A = state.places[edit.seg.k1];
     L.polyline([[A.lat, A.lon], ...edit.pts], { color: '#f5b83d', weight: 4, dashArray: '6 6', interactive: false }).addTo(editLayer);
@@ -1238,11 +1240,15 @@ function drawEditMarks() {
 }
 function startVia(seg) {
   edit = { mode: 'via', seg, pts: [] };
+  // aktuellen Verlauf zur Orientierung dünn anzeigen
+  const r = routeOf(seg), A = state.places[seg.k1], B = state.places[seg.k2];
+  edit.ghost = [[A.lat, A.lon], ...((r && r.pts) || []), [B.lat, B.lon]];
+  drawEditMarks();
   viaBanner();
 }
 function viaBanner(extra) {
-  banner((extra ? extra + ' ' : '') + 'Klicke der Reihe nach Punkte auf der Karte, über die ' + pname(edit.seg.k1) + ' – ' + pname(edit.seg.k2)
-    + ' laufen soll. Gesetzt: ' + edit.pts.length + '.', [
+  banner((extra ? extra + ' ' : '') + 'Klicke auf die Stelle, über die ' + pname(edit.seg.k1) + ' – ' + pname(edit.seg.k2)
+    + ' wirklich führt, am besten direkt aufs Gleis bzw. die Straße oder auf einen Bahnhof dieser Strecke. Meist reicht ein Punkt, bei mehreren der Reihe nach. Gesetzt: ' + edit.pts.length + '.', [
     ['Rückgängig', () => { edit.pts.pop(); drawEditMarks(); viaBanner(); }],
     ['Abbrechen', endEdit],
     ['Fertig', finishVia, 'small primary']
@@ -1282,7 +1288,7 @@ function drawBanner() {
 }
 // ---- Verlauf Punkt für Punkt bearbeiten ----
 // Punkte ziehen = verschieben, Klick auf Punkt = löschen, Klick auf + = neuen Punkt einfügen
-const SHAPE_MAX_HANDLES = 400;
+const SHAPE_MAX_HANDLES = 80;   // mehr Punkte im Bild = erst näher heranzoomen
 function startShape(seg) {
   const r = routeOf(seg);
   edit = { mode: 'shape', seg, pts: r && r.pts ? r.pts.map(p => p.slice()) : [], undo: [], lastDrag: 0, note: r && r.note };

@@ -147,6 +147,7 @@
   .vxh { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.35); cursor: grab; }
   .midh { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: rgba(245,184,61,.75); color: #1a1405;
     font: 700 13px/1 system-ui, sans-serif; border: 1px solid #fff; cursor: copy; }
+  .dot.moving { width: 18px; height: 18px; background: var(--accent); cursor: grab; }
   .viadot { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid #1b2a33; }
   .leaflet-tooltip { background: var(--panel); color: var(--fg); border: 1px solid var(--line); box-shadow: none; }
   .leaflet-tooltip-top:before { border-top-color: var(--line); }
@@ -220,7 +221,7 @@
     </section>
 
     <section class="pane" id="tab-places" hidden>
-      <p class="hint">Alle Orte aus deinen Fahrten. Mit „Suchen“ legst du eine genaue Haltestelle fest, mit „Karte“ setzt du den Punkt per Klick. Die Punkte auf der Karte lassen sich auch direkt verschieben.</p>
+      <p class="hint">Alle Orte aus deinen Fahrten. Mit „Suchen“ legst du eine genaue Haltestelle fest, mit „Karte“ setzt du den Punkt per Klick. Die Punkte auf der Karte sind gesperrt. Zum Verschieben klickst du sie an und wählst „Verschieben“.</p>
       <ul id="places" class="list"></ul>
     </section>
 
@@ -269,6 +270,15 @@
           <label class="chk" id="railOvWrap" hidden><input type="checkbox" id="railOv"> Bahnstrecken einblenden</label>
         </div>
         <p class="hint">Farbe je Verkehrsmittel und Stärke der Linien. Dicker heißt öfter gefahren, gemeinsame Abschnitte verschiedener Fahrten zählen zusammen. Gestrichelt ist eine Luftlinie. Eine Linie anklicken, um sie zu bearbeiten. Verkehrsmittel blendest du oben über die Knöpfe unter der Überschrift ein und aus.</p>
+        <div class="row">
+          <label for="markerSel">Haltestellen-Punkte zeigen</label>
+          <select id="markerSel">
+            <option value="immer">immer</option>
+            <option value="region">ab Regionsansicht</option>
+            <option value="stadt">ab Stadtansicht</option>
+            <option value="stadtteil">erst ganz nah</option>
+          </select>
+        </div>
         <p class="hint" id="maxlbl"></p>
         <div id="colors" class="colors"></div>
         <div class="slider">
@@ -355,7 +365,7 @@ function btn(label, fn, cls) {
 }
 
 const DEFAULT_WIDTH = { base: 2.5, extra: 6.5 };
-let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, ubahn: true, fuss: true }, hbf: true, colors: {}, width: {} };
+let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, ubahn: true, fuss: true }, hbf: true, colors: {}, width: {}, ui: {} };
 function save() { try { localStorage.setItem(KEY2, JSON.stringify(state)); } catch (e) {} }
 
 // ================= Text-Liste lesen =================
@@ -410,7 +420,7 @@ function adopt(d) {
   if (d && Array.isArray(d.trips)) {
     return {
       trips: d.trips, places: d.places || {}, routes: d.routes || {},
-      show: Object.assign({ zug: true, bus: true, tram: true, ubahn: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}, width: d.width || {}
+      show: Object.assign({ zug: true, bus: true, tram: true, ubahn: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}, width: d.width || {}, ui: d.ui || {}
     };
   }
   if (d && typeof d.text === 'string') return Object.assign({ show: { zug: true, bus: true, tram: true, ubahn: true, fuss: true } }, migrateV1(d));
@@ -992,7 +1002,16 @@ function attachAC(input, opts) {
 }
 
 // ================= Karte =================
-let map = null, layer = null, editLayer = null;
+let map = null, layer = null, editLayer = null, markerLayer = null, markersShown = false;
+// Haltestellen-Punkte erst ab dieser Zoomstufe zeigen, damit sie in der Übersicht keine Städte verdecken
+const MARKER_ZOOMS = { immer: 0, region: 9, stadt: 11, stadtteil: 13 };
+const markerZoom = () => MARKER_ZOOMS[(state.ui && state.ui.markers) || 'stadt'];
+function updateMarkerVisibility() {
+  if (!map || !markerLayer) return;
+  const want = map.getZoom() >= markerZoom() || !!(edit && edit.mode === 'move');
+  if (want && !markersShown) { markerLayer.addTo(map); markersShown = true; }
+  else if (!want && markersShown) { map.removeLayer(markerLayer); markersShown = false; }
+}
 function initMap() {
   // Keine Bedienelemente auf der Karte: Zoomen mit Mausrad bzw. zwei Fingern, Kartenwahl in der Leiste
   map = L.map('map', { zoomControl: false }).setView([47.5, 14.3], 7);
@@ -1048,7 +1067,9 @@ function initMap() {
     };
   }
   layer = L.layerGroup().addTo(map);
+  markerLayer = L.layerGroup();
   editLayer = L.layerGroup().addTo(map);
+  map.on('zoomend', updateMarkerVisibility);
   map.on('click', onMapClick);
 }
 
@@ -1143,6 +1164,7 @@ function drawAll() {
   renderStats();
   if (!map) return;
   layer.clearLayers();
+  markerLayer.clearLayers();
   const segs = [...segments().values()];
   const items = [];
   segs.forEach(s => {
@@ -1197,17 +1219,19 @@ function drawAll() {
   use.forEach((n, k) => {
     const P = state.places[k];
     if (!hasPos(P)) return;
-    const m = L.marker([P.lat, P.lon], {
-      draggable: true,
-      icon: L.divIcon({ className: '', html: '<span class="dot"></span>', iconSize: [12, 12], iconAnchor: [6, 6] })
-    }).bindTooltip(P.name + (P.stop ? ' (' + P.stop + ')' : '') + ' · ' + n + '×', { direction: 'top', offset: [0, -6] }).addTo(layer);
-    m.on('dragend', () => {
-      const p = m.getLatLng();
-      Object.assign(state.places[k], { lat: p.lat, lon: p.lng, status: 'ok', src: 'karte' });
-      save(); renderAll(); runQueue();
-    });
+    // Punkte sind gesperrt; verschieben nur über das Menü (Klick oder Rechtsklick auf den Punkt)
+    const moving = !!(edit && edit.mode === 'move' && edit.key === k);
+    const m = L.marker(moving && edit.cur ? edit.cur : [P.lat, P.lon], {
+      draggable: moving,
+      icon: L.divIcon({ className: '', html: '<span class="dot' + (moving ? ' moving' : '') + '"></span>', iconSize: moving ? [18, 18] : [12, 12], iconAnchor: moving ? [9, 9] : [6, 6] })
+    }).bindTooltip(P.name + (P.stop ? ' (' + P.stop + ')' : '') + ' · ' + n + '×', { direction: 'top', offset: [0, -6] }).addTo(markerLayer);
+    if (moving) m.on('dragend', () => { const q = m.getLatLng(); edit.cur = [q.lat, q.lng]; moveBanner(); });
+    const open = e => { if (e && e.originalEvent) L.DomEvent.stop(e); if (!edit) placePopup(k, n, [P.lat, P.lon]); };
+    m.on('click', open);
+    m.on('contextmenu', open);
   });
   $('maxlbl').textContent = max > 1 ? 'Am häufigsten gefahrener Abschnitt: ' + max + '×.' : '';
+  updateMarkerVisibility();
 }
 
 function renderStats() {
@@ -1482,9 +1506,55 @@ function startPlacePick(k) {
   edit = { mode: 'place', key: k };
   banner('Klicke auf die Karte, um „' + pname(k) + '“ zu setzen.', [['Abbrechen', endEdit]]);
 }
+// ---- Haltestellen-Punkt: Menü und Verschieben ----
+function placePopup(k, n, ll) {
+  const P = state.places[k];
+  const box = el('div', 'pop');
+  box.appendChild(el('strong', null, P.name));
+  const how = P.src === 'karte' ? 'Punkt von dir gesetzt' : P.stop ? 'Haltestelle: ' + P.stop : P.kind || 'automatisch gefunden';
+  box.appendChild(el('div', 'muted', how + ' · ' + n + '× in deinen Fahrten'));
+  box.appendChild(el('div', 'muted', 'Der Punkt ist gesperrt, damit er nicht versehentlich verrutscht.'));
+  const b = el('div', 'btns');
+  b.append(
+    btn('Verschieben', () => { map.closePopup(); startMove(k); }, 'small primary'),
+    btn('Andere Haltestelle suchen', () => { map.closePopup(); openPlaceSearch(k); })
+  );
+  box.appendChild(b);
+  L.popup({ maxWidth: 300, offset: [0, -4] }).setLatLng(ll).setContent(box).openOn(map);
+}
+function startMove(k) {
+  const P = state.places[k];
+  edit = { mode: 'move', key: k, cur: [P.lat, P.lon] };
+  drawAll();
+  moveBanner();
+}
+function moveBanner() {
+  const P = state.places[edit.key], moved = !same(edit.cur, [P.lat, P.lon]);
+  banner((moved ? 'Neue Position für „' + P.name + '“ übernehmen? Die Strecken zu diesem Ort werden dann neu berechnet, von dir bearbeitete bleiben.'
+    : 'Zieh den Punkt „' + P.name + '“ an die richtige Stelle oder klick dorthin.'), [
+    ['Abbrechen', () => { endEdit(); drawAll(); }],
+    ['Übernehmen', () => {
+      if (!moved) { endEdit(); drawAll(); return; }
+      Object.assign(state.places[edit.key], { lat: edit.cur[0], lon: edit.cur[1], status: 'ok', src: 'karte' });
+      delete state.places[edit.key].stop;
+      endEdit(); save(); renderAll(); runQueue();
+    }, 'small primary']
+  ]);
+  map.getContainer().style.cursor = '';
+}
+function openPlaceSearch(k) {
+  showTab('places');
+  const li = document.querySelector('#places li[data-key="' + CSS.escape(k) + '"]');
+  if (!li) return;
+  li.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const b = [...li.querySelectorAll('button')].find(x => x.textContent === 'Suchen');
+  if (b && !li.querySelector('.sub-ac')) b.click();
+}
+
 function onMapClick(e) {
   if (!edit) return;
   const p = [e.latlng.lat, e.latlng.lng];
+  if (edit.mode === 'move') { edit.cur = p; drawAll(); moveBanner(); return; }
   if (edit.mode === 'place') {
     const k = edit.key;
     Object.assign(state.places[k], { lat: p[0], lon: p[1], status: 'ok', src: 'karte' });
@@ -1938,6 +2008,7 @@ function renderPlaces() {
   [...use.entries()].sort((a, b) => b[1] - a[1]).forEach(([k, n]) => {
     const P = state.places[k] || { name: k, status: 'pending' };
     const li = el('li');
+    li.dataset.key = k;
     const title = el('div', 'ltitle');
     title.append(el('span', 'st ' + (hasPos(P) ? 'ok' : P.status === 'fail' ? 'fail' : '')), document.createTextNode(P.name));
     title.onclick = () => { if (hasPos(P) && map) map.flyTo([P.lat, P.lon], Math.max(map.getZoom(), 12)); };
@@ -2183,6 +2254,8 @@ if (typeof L === 'undefined') {
 renderForm();
 renderColors();
 renderWidths();
+$('markerSel').value = (state.ui && state.ui.markers) || 'stadt';
+$('markerSel').onchange = () => { state.ui = Object.assign({}, state.ui, { markers: $('markerSel').value }); save(); updateMarkerVisibility(); };
 renderAll();
 fitAll();
 if (loaded === 'v1') { Q.done = 'Deine bisherigen Fahrten und berechneten Gleisverläufe wurden übernommen.'; renderQueue(); }

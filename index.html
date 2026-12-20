@@ -104,6 +104,10 @@
   .empty { color: var(--muted); margin: 0; }
   .colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; }
   .colors label { display: flex; align-items: center; gap: 8px; color: var(--fg); }
+  .slider { display: grid; grid-template-columns: 1fr 2.2em; grid-template-areas: "lab out" "rng rng"; gap: 2px 8px; align-items: center; }
+  .slider label { grid-area: lab; color: var(--fg); }
+  .slider output { grid-area: out; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .slider input[type=range] { grid-area: rng; width: 100%; padding: 0; accent-color: var(--accent); background: none; border: 0; }
   .colors input[type=color] { width: 34px; height: 26px; padding: 0 2px; border-radius: 4px; cursor: pointer; }
 
   /* Rechenstatus unten in der Leiste */
@@ -202,10 +206,21 @@
         <div id="dataMsg" class="msg"></div>
       </div>
       <div class="card">
-        <h2>Farben</h2>
-        <p class="hint">Farbe je Verkehrsmittel auf der Karte. Klick auf ein Farbfeld, um sie zu ändern.</p>
+        <h2>Darstellung</h2>
+        <p class="hint">Farbe je Verkehrsmittel und Stärke der Linien. Änderungen siehst du sofort auf der Karte.</p>
         <div id="colors" class="colors"></div>
-        <div><button type="button" id="colorsReset" class="small">Standardfarben</button></div>
+        <div class="slider">
+          <label for="w-base">Linienstärke</label>
+          <input type="range" id="w-base" min="1" max="8" step="0.5">
+          <output id="w-base-out" for="w-base"></output>
+        </div>
+        <div class="slider">
+          <label for="w-extra">Zusätzlich bei häufigen Strecken</label>
+          <input type="range" id="w-extra" min="0" max="10" step="0.5">
+          <output id="w-extra-out" for="w-extra"></output>
+        </div>
+        <p class="hint">Steht der zweite Regler auf 0, sind alle Linien gleich dick.</p>
+        <div><button type="button" id="colorsReset" class="small">Standard wiederherstellen</button></div>
       </div>
       <div class="card">
         <h2>Liste einfügen</h2>
@@ -258,6 +273,7 @@ const SRC = {
 };
 const $ = id => document.getElementById(id);
 const colorOf = key => (state.colors && state.colors[key]) || DEFAULT_COLORS[key];
+const widthOf = k => { const v = state.width && state.width[k]; return isFinite(v) ? +v : DEFAULT_WIDTH[k]; };
 const norm = s => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
 const normLine = s => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -277,7 +293,8 @@ function btn(label, fn, cls) {
   return b;
 }
 
-let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, fuss: true }, hbf: true, colors: {} };
+const DEFAULT_WIDTH = { base: 2.5, extra: 6.5 };
+let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, fuss: true }, hbf: true, colors: {}, width: {} };
 function save() { try { localStorage.setItem(KEY2, JSON.stringify(state)); } catch (e) {} }
 
 // ================= Text-Liste lesen =================
@@ -328,7 +345,7 @@ function adopt(d) {
   if (d && Array.isArray(d.trips)) {
     return {
       trips: d.trips, places: d.places || {}, routes: d.routes || {},
-      show: Object.assign({ zug: true, bus: true, tram: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}
+      show: Object.assign({ zug: true, bus: true, tram: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}, width: d.width || {}
     };
   }
   if (d && typeof d.text === 'string') return Object.assign({ show: { zug: true, bus: true, tram: true, fuss: true } }, migrateV1(d));
@@ -864,9 +881,9 @@ function drawAll() {
     const dash = r && r.pts ? null : '7 7';
     const tip = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''))
       + ' · ' + s.count + (s.count === 1 ? ' Fahrt' : ' Fahrten') + ' · ' + (r ? SRC[r.src] || '' : 'wird noch berechnet');
-    const w = 2.5 + t * 6.5;
-    const glow = L.polyline(ll, { color: col, weight: w + 12, opacity: .1 });
-    const casing = L.polyline(ll, { color: '#fff', weight: w + 3, opacity: .9, interactive: false, dashArray: dash });
+    const w = widthOf('base') + t * widthOf('extra');
+    const glow = L.polyline(ll, { color: col, weight: Math.max(10, w * 2.2), opacity: .1 });
+    const casing = L.polyline(ll, { color: '#fff', weight: w + Math.min(3, 1 + w * .4), opacity: .9, interactive: false, dashArray: dash });
     const main = L.polyline(ll, { color: col, weight: w, opacity: 1, dashArray: dash });
     glow.addTo(layer); casing.addTo(layer); main.addTo(layer);
     [glow, main].forEach(pl => {
@@ -1434,7 +1451,7 @@ $('file').onchange = e => {
       btn('Ersetzen', () => {
         state = d; save(); box.hidden = true;
         form = newForm(); $('hbf').checked = state.hbf;
-        renderForm(); renderColors(); renderAll(); fitAll(); runQueue();
+        renderForm(); renderColors(); renderWidths(); renderAll(); fitAll(); runQueue();
         dataMsg('Importiert.');
       }, 'small primary'),
       btn('Abbrechen', () => { box.hidden = true; })
@@ -1471,7 +1488,14 @@ function renderColors() {
     box.appendChild(lab);
   });
 }
-$('colorsReset').onclick = () => { state.colors = {}; save(); renderColors(); drawAll(); renderTrips(); };
+['base', 'extra'].forEach(k => {
+  const inp = $('w-' + k);
+  inp.oninput = () => { state.width[k] = +inp.value; $('w-' + k + '-out').textContent = inp.value; save(); drawAll(); };
+});
+function renderWidths() {
+  ['base', 'extra'].forEach(k => { $('w-' + k).value = widthOf(k); $('w-' + k + '-out').textContent = widthOf(k); });
+}
+$('colorsReset').onclick = () => { state.colors = {}; state.width = {}; save(); renderColors(); renderWidths(); drawAll(); renderTrips(); };
 
 // ================= Start =================
 const loaded = load();
@@ -1485,6 +1509,7 @@ if (typeof L === 'undefined') {
 } else initMap();
 renderForm();
 renderColors();
+renderWidths();
 renderAll();
 fitAll();
 if (loaded === 'v1') { Q.done = 'Deine bisherigen Fahrten und berechneten Gleisverläufe wurden übernommen.'; renderQueue(); }

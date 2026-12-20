@@ -256,17 +256,20 @@
 'use strict';
 // ================= Grundlagen =================
 const KEY2 = 'reisekarte-v2', KEY1 = 'reisekarte-v1';
-const MODES = { zug: 'Zug', bus: 'Bus', tram: 'Straßenbahn', fuss: 'Zu Fuß' };
-const MODE_SHORT = { zug: 'Zug', bus: 'Bus', tram: 'Bim', fuss: 'Fußweg' };
+const MODES = { zug: 'Zug', ubahn: 'U-Bahn', tram: 'Straßenbahn', bus: 'Bus', fuss: 'Zu Fuß' };
+const MODE_SHORT = { zug: 'Zug', ubahn: 'U-Bahn', tram: 'Bim', bus: 'Bus', fuss: 'Fußweg' };
 const OPS = { '': 'ÖBB', westbahn: 'WESTbahn', andere: 'andere Bahn' };
 // Standardfarben je Verkehrsmittel; unter „Daten“ → „Farben“ änderbar
-const DEFAULT_COLORS = { zug: '#e2002a', westbahn: '#9cc31a', andere: '#8a1538', bus: '#1d3f8f', tram: '#00a19a', fuss: '#56636e' };
-const COLOR_LABELS = { zug: 'Zug (ÖBB)', westbahn: 'WESTbahn', andere: 'Andere Bahn', bus: 'Bus', tram: 'Straßenbahn', fuss: 'Fußweg' };
+const DEFAULT_COLORS = { zug: '#e2002a', westbahn: '#9cc31a', andere: '#8a1538', ubahn: '#0b78c1', bus: '#1d3f8f', tram: '#00a19a', fuss: '#56636e' };
+const COLOR_LABELS = { zug: 'Zug (ÖBB)', westbahn: 'WESTbahn', andere: 'Andere Bahn', ubahn: 'U-Bahn ohne Linie', bus: 'Bus', tram: 'Straßenbahn', fuss: 'Fußweg' };
+// Wiener U-Bahn-Linien bekommen automatisch ihre Linienfarbe
+const U_COLORS = { U1: '#e3000f', U2: '#a862a4', U3: '#ee7d00', U4: '#319f49', U5: '#3fa0a3', U6: '#a4642c' };
 const ROUTED = m => m !== 'fuss';   // Fußwege werden nicht berechnet, nur als kurze Verbindung gezeichnet
 const SRC = {
   gleis: 'Verlauf auf den Bahngleisen',
   linie: 'Linienverlauf aus OpenStreetMap',
   bimgleis: 'Verlauf auf den Straßenbahngleisen',
+  ubahngleis: 'Verlauf auf den U-Bahn-Gleisen',
   strasse: 'Verlauf über die Straßen',
   hand: 'Von dir gezeichnet',
   luftlinie: 'Luftlinie'
@@ -294,11 +297,11 @@ function btn(label, fn, cls) {
 }
 
 const DEFAULT_WIDTH = { base: 2.5, extra: 6.5 };
-let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, fuss: true }, hbf: true, colors: {}, width: {} };
+let state = { trips: [], places: {}, routes: {}, show: { zug: true, bus: true, tram: true, ubahn: true, fuss: true }, hbf: true, colors: {}, width: {} };
 function save() { try { localStorage.setItem(KEY2, JSON.stringify(state)); } catch (e) {} }
 
 // ================= Text-Liste lesen =================
-const MODE_WORDS = { zug: 'zug', bahn: 'zug', 'öbb': 'zug', oebb: 'zug', westbahn: 'zug', bus: 'bus', postbus: 'bus', bim: 'tram', tram: 'tram', 'straßenbahn': 'tram', strassenbahn: 'tram' };
+const MODE_WORDS = { u: 'ubahn', ubahn: 'ubahn', 'u-bahn': 'ubahn', zug: 'zug', bahn: 'zug', 'öbb': 'zug', oebb: 'zug', westbahn: 'zug', bus: 'bus', postbus: 'bus', bim: 'tram', tram: 'tram', 'straßenbahn': 'tram', strassenbahn: 'tram' };
 function parseText(text) {
   const trips = [], names = new Map();
   String(text).split(/\r?\n/).forEach(raw => {
@@ -308,10 +311,10 @@ function parseText(text) {
     for (let guard = 0; guard < 3; guard++) {
       let m = line.match(/\s*[x×]\s*(\d+)\s*$/i);
       if (m) { count = Math.max(1, +m[1]); line = line.slice(0, m.index).trim(); continue; }
-      m = line.match(/\s*\(\s*([a-zäöüß]+)\s*([^)]*)\)\s*$/i);
+      m = line.match(/\s*\(\s*(U)(\d)\s*\)\s*$/i) || line.match(/\s*\(\s*([a-zäöüß-]+)\s*([^)]*)\)\s*$/i);
       if (m && MODE_WORDS[m[1].toLowerCase()]) {
         const w = m[1].toLowerCase();
-        mode = MODE_WORDS[w]; ref = m[2].trim(); op = w === 'westbahn' ? 'westbahn' : '';
+        mode = MODE_WORDS[w]; ref = (w === 'u' ? 'U' : '') + m[2].trim(); op = w === 'westbahn' ? 'westbahn' : '';
         line = line.slice(0, m.index).trim(); continue;
       }
       break;
@@ -345,10 +348,10 @@ function adopt(d) {
   if (d && Array.isArray(d.trips)) {
     return {
       trips: d.trips, places: d.places || {}, routes: d.routes || {},
-      show: Object.assign({ zug: true, bus: true, tram: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}, width: d.width || {}
+      show: Object.assign({ zug: true, bus: true, tram: true, ubahn: true, fuss: true }, d.show || {}), hbf: d.hbf !== false, colors: d.colors || {}, width: d.width || {}
     };
   }
-  if (d && typeof d.text === 'string') return Object.assign({ show: { zug: true, bus: true, tram: true, fuss: true } }, migrateV1(d));
+  if (d && typeof d.text === 'string') return Object.assign({ show: { zug: true, bus: true, tram: true, ubahn: true, fuss: true } }, migrateV1(d));
   return null;
 }
 
@@ -364,7 +367,8 @@ function load() {
 // ================= Strecken =================
 function segOf(mode, line, a, b) {
   const [k1, k2] = a < b ? [a, b] : [b, a];
-  const ln = mode === 'zug' || mode === 'fuss' ? '' : normLine(line);
+  let ln = mode === 'zug' || mode === 'fuss' ? '' : normLine(line);
+  if (mode === 'ubahn' && /^\d$/.test(ln)) ln = 'U' + ln;
   return { key: mode + '|' + ln + '|' + k1 + '|' + k2, mode, line: ln, k1, k2 };
 }
 function segments() {
@@ -400,6 +404,12 @@ function usage() {
 }
 const pname = k => (state.places[k] && state.places[k].name) || k;
 // Farbschlüssel einer Strecke: bei Zügen der Betreiber mit den meisten Fahrten
+// Farbe einer Strecke: U-Bahn-Linien in Linienfarbe, sonst nach Verkehrsmittel bzw. Betreiber
+function segColor(seg) {
+  if (seg.mode === 'ubahn' && U_COLORS[seg.line]) return U_COLORS[seg.line];
+  if (seg.mode === 'ubahn') { const r = state.routes[seg.key], ref = r && r.note && (r.note.match(/Linie: (U\d)/) || [])[1]; if (ref && U_COLORS[ref]) return U_COLORS[ref]; }
+  return colorOf(colorKey(seg));
+}
 function colorKey(seg) {
   if (seg.mode !== 'zug') return seg.mode;
   const top = Object.entries(seg.ops || {}).sort((a, b) => b[1] - a[1])[0];
@@ -420,6 +430,7 @@ const OVERPASS = [
 let opIdx = 0;
 const RAIL_FILTER = 'way["railway"~"^(rail|narrow_gauge|light_rail)$"]["service"!~"."]["usage"!~"industrial|military|tourism"]';
 const TRAM_FILTER = 'way["railway"="tram"]';
+const SUBWAY_FILTER = 'way["railway"="subway"]';
 
 function hav(lat1, lon1, lat2, lon2) {
   const R = 6371000, r = Math.PI / 180;
@@ -602,9 +613,11 @@ function routeThrough(g, pts, snapEnds, snapVia) {
 
 async function graphRoute(pts, kind) {
   const km = chainLen(pts) / 1000;
-  const radius = kind === 'tram' ? Math.min(8000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
-  const els = await overpass('[out:json][timeout:80];' + (kind === 'tram' ? TRAM_FILTER : RAIL_FILTER) + around(pts, radius) + ';out geom;');
-  return routeThrough(buildGraph(linesFrom(els)), pts, kind === 'tram' ? 800 : 2000, 2000);
+  const city = kind === 'tram' || kind === 'subway';
+  const radius = city ? Math.min(10000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
+  const filter = kind === 'tram' ? TRAM_FILTER : kind === 'subway' ? SUBWAY_FILTER : RAIL_FILTER;
+  const els = await overpass('[out:json][timeout:80];' + filter + around(pts, radius) + ';out geom;');
+  return routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000);
 }
 
 // Linien suchen, die beim Start und beim Ziel vorbeikommen (mit Nummer nur diese Linie, ohne Nummer jede).
@@ -613,7 +626,7 @@ const STOP_KINDS = /haltestelle|bahnhof|station|busbahnhof/i;
 function nearFor(P) { return P && P.src === 'auswahl' && STOP_KINDS.test(P.kind || '') ? 400 : 1500; }
 async function lineRoute(pts, kind, ref, nearM) {
   const r = String(ref || '').replace(/[^0-9A-Za-zÄÖÜäöüß /-]/g, '').trim();
-  const routeRe = kind === 'tram' ? '^tram$' : '^(bus|trolleybus|coach)$';
+  const routeRe = kind === 'tram' ? '^tram$' : kind === 'subway' ? '^subway$' : '^(bus|trolleybus|coach)$';
   const refFilter = r ? '["ref"~"(^|;)' + r + '(;|$)",i]' : '';
   const A = pts[0], B = pts[pts.length - 1];
   const q = '[out:json][timeout:60];relation["type"="route"]["route"~"' + routeRe + '"]' + refFilter
@@ -655,16 +668,17 @@ async function computeRoute(seg, vias) {
   if (seg.mode === 'zug') {
     res = await graphRoute(pts, 'rail'); src = 'gleis';
   } else {
-    // Bus und Bim: zuerst eine Linie suchen, die beide Orte bedient, sonst Straßen bzw. Straßenbahngleise
+    // Bus, Bim, U-Bahn: zuerst eine Linie suchen, die beide Orte bedient, sonst Straßen bzw. Gleisnetz
     const near = Math.max(nearFor(A), nearFor(B));
-    const what = seg.mode === 'tram' ? 'Straßenbahnlinie' : 'Buslinie';
-    res = await lineRoute(pts, seg.mode === 'tram' ? 'tram' : 'bus', seg.line, near); src = 'linie';
+    const kind = seg.mode === 'tram' ? 'tram' : seg.mode === 'ubahn' ? 'subway' : 'bus';
+    const what = { tram: 'Straßenbahnlinie', subway: 'U-Bahn-Linie', bus: 'Buslinie' }[kind];
+    res = await lineRoute(pts, kind, seg.line, near); src = 'linie';
     if (res.pts) { if (!seg.line && res.ref) note = 'Erkannte Linie: ' + res.ref + '.'; }
     else note = (seg.line ? 'Linie ' + seg.line + ' nicht gefunden oder kommt nicht an beiden Orten vorbei' : 'Keine ' + what + ' gefunden, die an beiden Orten vorbeikommt')
-      + (seg.mode === 'tram' ? ', über das Straßenbahnnetz berechnet.' : ', über die Straßen berechnet.');
+      + (kind === 'bus' ? ', über die Straßen berechnet.' : kind === 'tram' ? ', über das Straßenbahnnetz berechnet.' : ', über das U-Bahn-Netz berechnet.');
     if (!res.pts) {
-      if (seg.mode === 'tram') { res = await graphRoute(pts, 'tram'); src = 'bimgleis'; }
-      else { res = await roadRoute(pts); src = 'strasse'; }
+      if (kind === 'bus') { res = await roadRoute(pts); src = 'strasse'; }
+      else { res = await graphRoute(pts, kind); src = kind === 'tram' ? 'bimgleis' : 'ubahngleis'; }
     }
   }
   if (!res.pts) { src = 'luftlinie'; note = 'Kein passender Verlauf in der Nähe der Orte gefunden.'; }
@@ -876,7 +890,7 @@ function drawAll() {
     }
     const r = routeOf(s);
     // Farbe = Verkehrsmittel, Dicke = wie oft gefahren
-    const t = max > 1 ? Math.sqrt((s.count - 1) / (max - 1)) : 0, col = colorOf(colorKey(s));
+    const t = max > 1 ? Math.sqrt((s.count - 1) / (max - 1)) : 0, col = segColor(s);
     const ll = r && r.pts ? [[A.lat, A.lon], ...r.pts, [B.lat, B.lon]] : [[A.lat, A.lon], [B.lat, B.lon]];
     const dash = r && r.pts ? null : '7 7';
     const tip = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''))
@@ -917,10 +931,10 @@ function renderStats() {
     : 'Noch keine Fahrten';
   const chips = $('chips');
   chips.textContent = '';
-  const per = { zug: 0, bus: 0, tram: 0, fuss: 0 };
+  const per = { zug: 0, ubahn: 0, tram: 0, bus: 0, fuss: 0 };
   all.forEach(s => { per[s.mode] += s.count; });
   Object.keys(MODES).forEach(m => {
-    if (m === 'fuss' && !per.fuss) return;
+    if ((m === 'fuss' || m === 'ubahn') && !per[m]) return;
     const c = btn(MODE_SHORT[m] + ' ' + per[m], () => { state.show[m] = !state.show[m]; save(); drawAll(); }, 'chip' + (state.show[m] ? '' : ' off'));
     const sw = el('span', 'sw');
     sw.style.background = colorOf(m);
@@ -1336,8 +1350,9 @@ function legPills(t) {
     seen.add(lab);
     const pill = el('span', 'pill', lab);
     const key = l.mode === 'zug' ? (l.op || 'zug') : l.mode;
+    const uline = l.mode === 'ubahn' ? normLine(l.line).replace(/^(\d)$/, 'U$1') : '';
     if (l.mode === 'fuss') pill.classList.add('fuss');
-    else { pill.style.background = colorOf(key); pill.style.color = '#fff'; }
+    else { pill.style.background = U_COLORS[uline] || colorOf(key); pill.style.color = '#fff'; }
     out.push(pill);
   });
   return out;

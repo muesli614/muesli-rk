@@ -136,6 +136,9 @@
   .ramp .thick { height: 8px; }
   .chip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
   .dot { display: block; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2.5px solid #1b2a33; box-shadow: 0 0 0 1px rgba(255,255,255,.8); }
+  .vxh { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.35); cursor: grab; }
+  .midh { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: rgba(245,184,61,.75); color: #1a1405;
+    font: 700 13px/1 system-ui, sans-serif; border: 1px solid #fff; cursor: copy; }
   .viadot { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid #1b2a33; }
   .leaflet-tooltip { background: var(--panel); color: var(--fg); border: 1px solid var(--line); box-shadow: none; }
   .leaflet-tooltip-top:before { border-top-color: var(--line); }
@@ -281,6 +284,7 @@ const SRC = {
   ubahngleis: 'Verlauf auf den U-Bahn-Gleisen',
   strasse: 'Verlauf über die Straßen',
   hand: 'Von dir gezeichnet',
+  bearbeitet: 'Von dir bearbeitet',
   luftlinie: 'Luftlinie'
 };
 const $ = id => document.getElementById(id);
@@ -977,6 +981,7 @@ function segPopup(seg, latlng) {
   if (r) box.appendChild(el('div', 'muted', 'Fixiert: wird nicht mehr von selbst neu berechnet.'));
   const b = el('div', 'btns');
   b.append(
+    btn('Verlauf bearbeiten', () => { map.closePopup(); startShape(seg); }, 'small primary'),
     btn('Über Punkte führen', () => { map.closePopup(); startVia(seg); }),
     btn('Von Hand zeichnen', () => { map.closePopup(); startDraw(seg); }),
     btn('Als Luftlinie', () => {
@@ -1006,6 +1011,7 @@ function banner(text, buttons) {
   map.getContainer().style.cursor = 'crosshair';
 }
 function endEdit() {
+  if (edit && edit.mode === 'shape') map.off('moveend', renderShape);
   edit = null;
   editLayer.clearLayers();
   $('banner').hidden = true;
@@ -1069,6 +1075,67 @@ function drawBanner() {
     }, 'small primary']
   ]);
 }
+// ---- Verlauf Punkt für Punkt bearbeiten ----
+// Punkte ziehen = verschieben, Klick auf Punkt = löschen, Klick auf + = neuen Punkt einfügen
+const SHAPE_MAX_HANDLES = 400;
+function startShape(seg) {
+  const r = routeOf(seg);
+  edit = { mode: 'shape', seg, pts: r && r.pts ? r.pts.map(p => p.slice()) : [], undo: [], lastDrag: 0, note: r && r.note };
+  map.on('moveend', renderShape);
+  renderShape();
+}
+function shapeSnapshot() { edit.undo.push(edit.pts.map(p => p.slice())); if (edit.undo.length > 100) edit.undo.shift(); }
+function shapeFull() {
+  const A = state.places[edit.seg.k1], B = state.places[edit.seg.k2];
+  return [[A.lat, A.lon], ...edit.pts, [B.lat, B.lon]];
+}
+function renderShape() {
+  if (!edit || edit.mode !== 'shape') return;
+  editLayer.clearLayers();
+  const full = shapeFull();
+  const line = L.polyline(full, { color: '#f5b83d', weight: 4, opacity: .95, interactive: false }).addTo(editLayer);
+  const view = map.getBounds().pad(0.15);
+  const vis = [];
+  edit.pts.forEach((p, i) => { if (view.contains(p)) vis.push(i); });
+  const tooMany = vis.length > SHAPE_MAX_HANDLES;
+  if (!tooMany) {
+    // Einfügepunkte in der Mitte jedes Abschnitts
+    for (let j = 0; j < full.length - 1; j++) {
+      const a = full[j], b = full[j + 1];
+      if (!view.contains(a) && !view.contains(b)) continue;
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="midh">+</span>', iconSize: [16, 16], iconAnchor: [8, 8] }), title: 'Punkt einfügen' })
+        .on('click', () => { shapeSnapshot(); edit.pts.splice(j, 0, mid); renderShape(); })
+        .addTo(editLayer);
+    }
+    vis.forEach(i => {
+      const m = L.marker(edit.pts[i], { draggable: true, icon: L.divIcon({ className: '', html: '<span class="vxh"></span>', iconSize: [14, 14], iconAnchor: [7, 7] }), title: 'Ziehen zum Verschieben, Klick zum Löschen' });
+      m.on('dragstart', () => shapeSnapshot());
+      m.on('drag', () => { const q = m.getLatLng(); edit.pts[i] = [q.lat, q.lng]; line.setLatLngs(shapeFull()); });
+      m.on('dragend', () => { edit.lastDrag = Date.now(); renderShape(); });
+      m.on('click', () => {
+        if (Date.now() - edit.lastDrag < 400) return;
+        shapeSnapshot(); edit.pts.splice(i, 1); renderShape();
+      });
+      m.addTo(editLayer);
+    });
+  }
+  banner((tooMany ? 'Zoom näher heran, dann erscheinen die Punkte zum Bearbeiten. '
+    : 'Zieh die Punkte auf die richtige Straße. Klick auf einen Punkt löscht ihn, Klick auf + fügt einen neuen ein. ')
+    + pname(edit.seg.k1) + ' – ' + pname(edit.seg.k2) + ', ' + edit.pts.length + ' Punkte.', [
+    ['Rückgängig', () => { if (edit.undo.length) { edit.pts = edit.undo.pop(); renderShape(); } }],
+    ['Abbrechen', endEdit],
+    ['Speichern', () => {
+      const seg = edit.seg, A = state.places[seg.k1], B = state.places[seg.k2];
+      const r = { from: [A.lat, A.lon], to: [B.lat, B.lon], pts: edit.pts.map(p => [Math.round(p[0] * 1e5) / 1e5, Math.round(p[1] * 1e5) / 1e5]), src: 'bearbeitet', edited: true };
+      if (edit.note) r.note = edit.note;
+      state.routes[seg.key] = r;
+      save(); endEdit(); drawAll();
+    }, 'small primary']
+  ]);
+  map.getContainer().style.cursor = '';
+}
+
 function startPlacePick(k) {
   if (!map) return;
   edit = { mode: 'place', key: k };

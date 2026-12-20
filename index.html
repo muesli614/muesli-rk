@@ -690,13 +690,58 @@ function routeThrough(g, pts, snapEnds, snapVia, tol) {
   return { pts: simplify(out, tol || 5) };
 }
 
-async function graphRoute(pts, kind) {
+// ---- Zwischenspeicher für geladene Gleisdaten (nur solange die Seite offen ist) ----
+// Wird eine Strecke kurz hintereinander nochmal berechnet (z. B. Klagenfurt–Wien Meidling, dann Klagenfurt–Wien Hbf),
+// sind die Gleise meist schon da und es braucht keine neue Serveranfrage.
+const NET_CACHE = [];
+const NET_PAD = 4000;   // etwas mehr laden als nötig, damit leicht verschobene Strecken auch hineinpassen
+function distToChain(p, chain) {
+  const kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110540;
+  let best = Infinity;
+  for (let i = 0; i < chain.length - 1; i++) {
+    const ax = (chain[i].lon - p.lon) * kx, ay = (chain[i].lat - p.lat) * ky;
+    const bx = (chain[i + 1].lon - p.lon) * kx, by = (chain[i + 1].lat - p.lat) * ky;
+    const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+    const t = L2 ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / L2)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * vx, ay + t * vy));
+  }
+  if (chain.length === 1) best = hav(p.lat, p.lon, chain[0].lat, chain[0].lon);
+  return best;
+}
+function densify(pts, stepM) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], n = Math.max(1, Math.ceil(hav(a.lat, a.lon, b.lat, b.lon) / stepM));
+    for (let k = 1; k <= n; k++) out.push({ lat: a.lat + (b.lat - a.lat) * k / n, lon: a.lon + (b.lon - a.lon) * k / n });
+  }
+  return out;
+}
+async function netElements(filter, pts, radius) {
+  const need = densify(pts, 2000);
+  const hit = NET_CACHE.find(c => c.filter === filter && need.every(p => distToChain(p, c.chain) + radius <= c.radius));
+  if (hit) return hit.els;
+  const r = radius + NET_PAD;
+  const els = await overpass('[out:json][timeout:80];' + filter + around(pts, r) + ';out geom;');
+  NET_CACHE.unshift({ filter, chain: pts.map(p => ({ lat: +p.lat, lon: +p.lon })), radius: r, els });
+  if (NET_CACHE.length > 6) NET_CACHE.pop();
+  return els;
+}
+
+// narrow: zuerst nur einen schmalen Streifen laden (bei „Über Punkte führen“: deine Punkte geben den Weg vor),
+// erst wenn darin kein Weg liegt, breiter suchen. Kleine Anfragen sind viel schneller und überlasten die Server nicht.
+async function graphRoute(pts, kind, narrow) {
   const km = chainLen(pts) / 1000;
   const city = kind === 'tram' || kind === 'subway';
-  const radius = city ? Math.min(10000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
+  const full = city ? Math.min(10000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
   const filter = kind === 'tram' ? TRAM_FILTER : kind === 'subway' ? SUBWAY_FILTER : RAIL_FILTER;
-  const els = await overpass('[out:json][timeout:80];' + filter + around(pts, radius) + ';out geom;');
-  return routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000, city ? 4 : 15);
+  const radii = narrow ? (city ? [1500, full] : [6000, 20000, full]).filter((r, i, a) => r < full || i === a.length - 1) : [full];
+  let res = { fail: 'nopath' };
+  for (const radius of radii) {
+    const els = await netElements(filter, pts, Math.min(radius, full));
+    res = routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000, city ? 4 : 15);
+    if (res.pts) return res;
+  }
+  return res;
 }
 
 // Linien suchen, die beim Start und beim Ziel vorbeikommen (mit Nummer nur diese Linie, ohne Nummer jede).
@@ -776,7 +821,7 @@ async function computeRoute(seg, vias) {
   const pts = [A, ...(vias || []).map(v => ({ lat: v[0], lon: v[1] })), B];
   let res = null, src = '', note = '';
   if (seg.mode === 'zug') {
-    res = await graphRoute(pts, 'rail'); src = 'gleis';
+    res = await graphRoute(pts, 'rail', !!(vias && vias.length)); src = 'gleis';
   } else {
     // Bus, Bim, U-Bahn: zuerst eine Linie suchen, die beide Orte bedient, sonst Straßen bzw. Gleisnetz
     const rad = P => nearFor(P) === 400 ? 250 : 1500;
@@ -791,7 +836,7 @@ async function computeRoute(seg, vias) {
       + (kind === 'bus' ? ', über die Straßen berechnet.' : kind === 'tram' ? ', über das Straßenbahnnetz berechnet.' : ', über das U-Bahn-Netz berechnet.');
     if (!res.pts) {
       if (kind === 'bus') { res = await roadRoute(pts); src = 'strasse'; }
-      else { res = await graphRoute(pts, kind); src = kind === 'tram' ? 'bimgleis' : 'ubahngleis'; }
+      else { res = await graphRoute(pts, kind, !!(vias && vias.length)); src = kind === 'tram' ? 'bimgleis' : 'ubahngleis'; }
     }
   }
   if (!res.pts) { src = 'luftlinie'; note = 'Kein passender Verlauf in der Nähe der Orte gefunden.'; }
@@ -1282,6 +1327,7 @@ function banner(text, buttons) {
   map.getContainer().style.cursor = 'crosshair';
 }
 function endEdit() {
+  VIA_BUSY = false;
   if (edit && edit.retry) clearTimeout(edit.retry);
   if (edit && edit.mode === 'shape') map.off('moveend', renderShape);
   edit = null;
@@ -1321,13 +1367,17 @@ function viaBanner(extra) {
   ]);
 }
 // Antwortet der Server nicht, wird alle 5 Sekunden automatisch neu versucht, bis es klappt oder du abbrichst
-const VIA_RETRY_S = 5;
+// Wartezeit zwischen den Versuchen wächst: 5, 10, 20, 30, dann jede Minute. Lässt der Server
+// nach vielen schnellen Anfragen kurz niemanden mehr durch, hilft nur Warten; zu häufiges Fragen verlängert die Sperre.
+const VIA_RETRY_S = [5, 10, 20, 30, 60];
+let VIA_BUSY = false;   // solange du Punkte berechnen lässt, pausiert die Hintergrundberechnung
 async function finishVia(attempt) {
   attempt = typeof attempt === 'number' ? attempt : 1;
   if (!edit || edit.mode !== 'via') return;
   if (!edit.pts.length) { viaBanner('Setz zuerst mindestens einen Punkt.'); return; }
   const mine = edit, seg = edit.seg, vias = orient(seg, edit.pts);
   clearTimeout(mine.retry);
+  VIA_BUSY = true;
   banner('Berechne den Verlauf über deine Punkte …' + (attempt > 1 ? ' (Versuch ' + attempt + ')' : ''), [['Abbrechen', endEdit]]);
   try {
     const r = await computeRoute(seg, vias);
@@ -1338,11 +1388,11 @@ async function finishVia(attempt) {
     save(); endEdit(); drawAll(); renderTrips(); renderIssues();
   } catch (e) {
     if (edit !== mine) return;
-    let left = VIA_RETRY_S;
+    let left = VIA_RETRY_S[Math.min(attempt - 1, VIA_RETRY_S.length - 1)];
     const tick = () => {
       if (edit !== mine) return;
       if (left <= 0) { finishVia(attempt + 1); return; }
-      banner('Der Datenserver antwortet gerade nicht. Neuer Versuch in ' + left + ' s …', [['Abbrechen', endEdit], ['Jetzt versuchen', () => { clearTimeout(mine.retry); finishVia(attempt + 1); }, 'small primary']]);
+      banner('Der Datenserver antwortet gerade nicht oder lässt kurz keine Anfragen zu. Neuer Versuch in ' + left + ' s …', [['Abbrechen', endEdit], ['Jetzt versuchen', () => { clearTimeout(mine.retry); finishVia(attempt + 1); }, 'small primary']]);
       left--;
       mine.retry = setTimeout(tick, 1000);
     };
@@ -1518,6 +1568,8 @@ async function runQueue() {
       const left = pendingSegs().length;
       Q.cur = job.key;
       setQ('Berechne ' + pname(job.k1) + ' – ' + pname(job.k2) + ' (' + MODE_SHORT[job.mode] + (job.line ? ' ' + job.line : '') + '), noch ' + left + ' …');
+      while (VIA_BUSY && !Q.cancel) { setQ('Pausiert, während du eine Strecke über Punkte berechnen lässt …'); await sleep(1000); }
+      if (Q.cancel) break;
       const r = await computeRoute(job);
       delete Q.fails[job.key];
       state.routes[job.key] = r;

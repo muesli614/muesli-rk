@@ -219,6 +219,17 @@
         <div id="dataMsg" class="msg"></div>
       </div>
       <div class="card">
+        <h2>Für andere Karten</h2>
+        <p class="hint">Exportiert deine Strecken samt Farben und Orten zum Anschauen in anderen Programmen. Zurück in die Reisekarte geht das nicht, dafür ist die Sicherung da.</p>
+        <div class="row">
+          <button type="button" id="expKml">KML (Google My Maps, Google Earth)</button>
+          <button type="button" id="expGeo">GeoJSON (uMap, QGIS …)</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="expPlaces" checked> Orte als Punkte mitexportieren</label>
+        <label class="chk"><input type="checkbox" id="expLight" checked> Linien leicht vereinfachen (kleinere Datei)</label>
+        <div id="expMsg" class="msg"></div>
+      </div>
+      <div class="card">
         <h2>Strecken neu berechnen</h2>
         <p class="hint">Berechnet automatisch erstellte Strecken nochmal, mit dem heutigen Netz und der aktuellen Genauigkeit. Von dir bearbeitete oder gezeichnete Strecken bleiben unverändert.</p>
         <div class="row">
@@ -1794,6 +1805,94 @@ document.querySelectorAll('.tab').forEach(t => { t.onclick = () => showTab(t.dat
 
 // ================= Daten =================
 function dataMsg(t, err) { const m = $('dataMsg'); m.textContent = t || ''; m.className = 'msg' + (err ? ' err' : ''); }
+// ---- Export für andere Kartenprogramme ----
+function download(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportData() {
+  const segs = [...segments().values()];
+  let max = 1;
+  segs.forEach(sg => { if (ROUTED(sg.mode)) max = Math.max(max, sg.count); });
+  const light = $('expLight').checked;
+  const lines = [];
+  segs.forEach(sg => {
+    const A = state.places[sg.k1], B = state.places[sg.k2];
+    if (!hasPos(A) || !hasPos(B)) return;
+    const r = ROUTED(sg.mode) ? routeOf(sg) : null;
+    let ll = [[A.lat, A.lon], ...((r && r.pts) || []), [B.lat, B.lon]];
+    if (light) ll = simplify(ll, 15);
+    const t = max > 1 ? Math.sqrt((sg.count - 1) / (max - 1)) : 0;
+    const what = sg.mode === 'zug' ? opsText(sg) : MODES[sg.mode] + (sg.line ? ' ' + sg.line : '');
+    lines.push({
+      ll, name: pname(sg.k1) + ' – ' + pname(sg.k2), what, mode: MODES[sg.mode], line: sg.line || '', count: sg.count,
+      src: ROUTED(sg.mode) ? (r ? SRC[r.src] : 'noch nicht berechnet') : 'Fußweg',
+      color: ROUTED(sg.mode) ? segColor(sg) : colorOf('fuss'),
+      width: ROUTED(sg.mode) ? Math.round((widthOf('base') + t * widthOf('extra')) * 10) / 10 : 2
+    });
+  });
+  const pts = [];
+  if ($('expPlaces').checked) usage().forEach((n, k) => {
+    const P = state.places[k];
+    if (hasPos(P)) pts.push({ name: P.name, stop: P.stop || '', count: n, lat: P.lat, lon: P.lon });
+  });
+  return { lines, pts };
+}
+const xml = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// KML-Farben sind aabbggrr
+const kmlColor = hex => { const h = String(hex).replace('#', ''); return 'ff' + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2); };
+$('expKml').onclick = () => {
+  const { lines, pts } = exportData();
+  if (!lines.length) { $('expMsg').textContent = 'Noch keine Strecken zum Exportieren.'; return; }
+  const styles = new Map();
+  const styleId = (c, w) => { const id = 's' + c.replace('#', '') + '_' + String(w).replace('.', '_'); styles.set(id, [c, w]); return id; };
+  const groups = {};
+  lines.forEach(l => { (groups[l.mode] = groups[l.mode] || []).push(l); });
+  let body = '';
+  Object.entries(groups).forEach(([mode, ls]) => {
+    body += '<Folder><name>' + xml(mode) + '</name>\n';
+    ls.forEach(l => {
+      body += '<Placemark><name>' + xml(l.name) + '</name><description>' + xml(l.what + ' · ' + l.count + '× gefahren · ' + l.src) + '</description>'
+        + '<styleUrl>#' + styleId(l.color, l.width) + '</styleUrl>'
+        + '<ExtendedData><Data name="Verkehrsmittel"><value>' + xml(l.what) + '</value></Data><Data name="Fahrten"><value>' + l.count + '</value></Data></ExtendedData>'
+        + '<LineString><tessellate>1</tessellate><coordinates>' + l.ll.map(p => (+p[1]).toFixed(5) + ',' + (+p[0]).toFixed(5)).join(' ') + '</coordinates></LineString></Placemark>\n';
+    });
+    body += '</Folder>\n';
+  });
+  if (pts.length) {
+    body += '<Folder><name>Orte</name>\n';
+    pts.forEach(p => {
+      body += '<Placemark><name>' + xml(p.name) + '</name><description>' + xml((p.stop ? p.stop + ' · ' : '') + p.count + '× besucht') + '</description>'
+        + '<Point><coordinates>' + p.lon.toFixed(5) + ',' + p.lat.toFixed(5) + '</coordinates></Point></Placemark>\n';
+    });
+    body += '</Folder>\n';
+  }
+  let st = '';
+  styles.forEach(([c, w], id) => { st += '<Style id="' + id + '"><LineStyle><color>' + kmlColor(c) + '</color><width>' + w + '</width></LineStyle></Style>\n'; });
+  const doc = '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Reisekarte</name>\n' + st + body + '</Document></kml>\n';
+  download('reisekarte.kml', doc, 'application/vnd.google-earth.kml+xml');
+  $('expMsg').textContent = 'Exportiert: ' + lines.length + ' Strecken' + (pts.length ? ' und ' + pts.length + ' Orte' : '') + ' als reisekarte.kml.';
+};
+$('expGeo').onclick = () => {
+  const { lines, pts } = exportData();
+  if (!lines.length) { $('expMsg').textContent = 'Noch keine Strecken zum Exportieren.'; return; }
+  const features = lines.map(l => ({
+    type: 'Feature',
+    properties: { name: l.name, verkehrsmittel: l.what, linie: l.line, fahrten: l.count, verlauf: l.src, stroke: l.color, 'stroke-width': l.width, 'stroke-opacity': 1 },
+    geometry: { type: 'LineString', coordinates: l.ll.map(p => [+(+p[1]).toFixed(5), +(+p[0]).toFixed(5)]) }
+  })).concat(pts.map(p => ({
+    type: 'Feature',
+    properties: { name: p.name, haltestelle: p.stop, besuche: p.count, 'marker-color': '#1b2a33', 'marker-size': 'small' },
+    geometry: { type: 'Point', coordinates: [+p.lon.toFixed(5), +p.lat.toFixed(5)] }
+  })));
+  download('reisekarte.geojson', JSON.stringify({ type: 'FeatureCollection', features }), 'application/geo+json');
+  $('expMsg').textContent = 'Exportiert: ' + lines.length + ' Strecken' + (pts.length ? ' und ' + pts.length + ' Orte' : '') + ' als reisekarte.geojson.';
+};
+
 $('exp').onclick = () => {
   const blob = new Blob([JSON.stringify(Object.assign({ version: 2 }, state))], { type: 'application/json' });
   const a = document.createElement('a');

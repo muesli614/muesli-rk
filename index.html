@@ -70,6 +70,14 @@
   .leg input { flex: 1 1 0; width: 0; min-width: 0; }
   .count-in { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   .count-in input { width: 70px; }
+  .dates { display: flex; flex-direction: column; gap: 6px; }
+  .datechips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .datechips:empty { display: none; }
+  .dchip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 8px; border-radius: 10px; background: #24313a; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .dchip button { background: none; border: 0; color: var(--muted); padding: 0 3px; font-size: 14px; line-height: 1; }
+  .dchip button:hover { color: var(--bad); }
+  #tripSort { padding: 3px 6px; font-size: 12.5px; }
+  .ldates { color: var(--muted); font-size: 12.5px; grid-column: 1; font-variant-numeric: tabular-nums; }
 
   /* Vorschläge */
   .ac { position: relative; min-width: 0; }
@@ -128,15 +136,12 @@
   #banner[hidden] { display: none; }
   #banner .btxt { flex: 1 1 220px; }
   #banner .bbtns { display: flex; gap: 6px; }
-  #legend { position: absolute; z-index: 900; left: 10px; bottom: 22px; background: rgba(20,27,31,.92); color: var(--fg);
-    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; max-width: calc(100% - 20px); }
   .chips { display: flex; gap: 4px; flex-wrap: wrap; }
   .chip { padding: 2px 9px; border-radius: 12px; font-size: 12px; background: #24313a; border: 1px solid #34434d; }
   .chip.off { opacity: .45; text-decoration: line-through; }
-  .ramp { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-  .ramp .thin, .ramp .thick { display: inline-block; width: 40px; border-radius: 3px; background: var(--muted); }
-  .ramp .thin { height: 2px; }
-  .ramp .thick { height: 8px; }
+  .head .chips { margin-top: 8px; }
+  .leaflet-control-attribution { font-size: 10px; opacity: .75; }
+  .leaflet-control-attribution:hover { opacity: 1; }
   .chip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
   .dot { display: block; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2.5px solid #1b2a33; box-shadow: 0 0 0 1px rgba(255,255,255,.8); }
   .vxh { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.35); cursor: grab; }
@@ -145,6 +150,9 @@
   .viadot { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid #1b2a33; }
   .leaflet-tooltip { background: var(--panel); color: var(--fg); border: 1px solid var(--line); box-shadow: none; }
   .leaflet-tooltip-top:before { border-top-color: var(--line); }
+  .tt { max-width: 280px; white-space: normal; }
+  .tt strong { font-size: 13.5px; }
+  .ttsub { color: var(--muted); font-size: 12px; }
   .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--panel); color: var(--fg); }
   .leaflet-popup-content { margin: 12px 14px; font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .leaflet-container a.leaflet-popup-close-button { color: var(--muted); }
@@ -159,7 +167,6 @@
     #app { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 52dvh) 1fr; }
     #mapwrap { order: 1; }
     #panel { order: 2; border-right: 0; border-top: 1px solid var(--line); }
-    #legend { bottom: 18px; }
   }
 </style>
 </head>
@@ -169,6 +176,7 @@
     <header class="head">
       <h1>Reisekarte</h1>
       <div class="sub" id="stats">&nbsp;</div>
+      <div class="chips" id="chips" aria-label="Verkehrsmittel ein- und ausblenden"></div>
     </header>
     <nav class="tabs" role="tablist">
       <button class="tab on" type="button" data-tab="trips" role="tab">Fahrten</button>
@@ -185,13 +193,28 @@
         <div id="chain"></div>
         <div><button type="button" id="addStop" class="link">+ Weiterer Halt (Umstieg)</button></div>
         <p class="hint">Steigst du an einer anderen Haltestelle um, als du ausgestiegen bist? Füg beide Halte ein und wähl dazwischen „Zu Fuß“.</p>
+        <div class="dates">
+          <div class="row">
+            <label class="count-in" for="tripDate">Datum <span class="muted">(optional)</span></label>
+            <input type="date" id="tripDate">
+            <button type="button" id="addDate" class="small" title="Datum übernehmen und ein weiteres eintragen">+ weiteres</button>
+          </div>
+          <div id="dateChips" class="datechips"></div>
+        </div>
         <div class="row between">
           <label class="count-in" for="tripCount">Wie oft <input type="number" id="tripCount" min="1" value="1"></label>
           <button type="submit" class="primary" id="tripSave">Fahrt speichern</button>
         </div>
         <div id="formMsg" class="msg"></div>
       </form>
-      <h2 id="tripsSum">Fahrten</h2>
+      <div class="row between">
+        <h2 id="tripsSum">Fahrten</h2>
+        <select id="tripSort" aria-label="Fahrten sortieren">
+          <option value="added">Zuletzt eingetragen</option>
+          <option value="date">Nach Datum, neueste zuerst</option>
+          <option value="nodate">Ohne Datum zuerst</option>
+        </select>
+      </div>
       <ul id="trips" class="list"></ul>
       <p id="tripsEmpty" class="empty" hidden>Noch keine Fahrten. Trag oben eine ein, oder füge unter „Daten“ deine Liste ein bzw. importiere eine gesicherte Datei.</p>
     </section>
@@ -240,7 +263,13 @@
       </div>
       <div class="card">
         <h2>Darstellung</h2>
-        <p class="hint">Farbe je Verkehrsmittel und Stärke der Linien. Änderungen siehst du sofort auf der Karte.</p>
+        <div class="row">
+          <label for="baseSel">Hintergrundkarte</label>
+          <select id="baseSel"></select>
+          <label class="chk" id="railOvWrap" hidden><input type="checkbox" id="railOv"> Bahnstrecken einblenden</label>
+        </div>
+        <p class="hint">Farbe je Verkehrsmittel und Stärke der Linien. Dicker heißt öfter gefahren, gemeinsame Abschnitte verschiedener Fahrten zählen zusammen. Gestrichelt ist eine Luftlinie. Eine Linie anklicken, um sie zu bearbeiten. Verkehrsmittel blendest du oben über die Knöpfe unter der Überschrift ein und aus.</p>
+        <p class="hint" id="maxlbl"></p>
         <div id="colors" class="colors"></div>
         <div class="slider">
           <label for="w-base">Linienstärke</label>
@@ -257,7 +286,7 @@
       </div>
       <div class="card">
         <h2>Liste einfügen</h2>
-        <p class="hint">Eine Fahrt pro Zeile, z. B. <code>Graz - Gleisdorf (Bus 540) x3</code> oder <code>Graz Hbf - Bruck/Mur - Leoben</code>. Ohne Klammer gilt die Zeile als Zugfahrt, außerdem gehen <code>(WESTbahn)</code>, <code>(Bus)</code> und <code>(Bim 6)</code>. Ohne Liniennummer sucht die Seite selbst eine Linie, die beide Orte bedient.</p>
+        <p class="hint">Eine Fahrt pro Zeile, z. B. <code>Graz - Gleisdorf (Bus 540) x3</code> oder <code>Graz Hbf - Bruck/Mur - Leoben</code>. Ein Datum am Zeilenanfang wird übernommen, z. B. <code>12.3.2025 Graz - Wien</code>. Ohne Klammer gilt die Zeile als Zugfahrt, außerdem gehen <code>(WESTbahn)</code>, <code>(Bus)</code> und <code>(Bim 6)</code>. Ohne Liniennummer sucht die Seite selbst eine Linie, die beide Orte bedient.</p>
         <textarea id="bulk" spellcheck="false" aria-label="Fahrten als Text"></textarea>
         <div class="row between">
           <label class="chk"><input type="checkbox" id="hbf"> Bei Städten den Hauptbahnhof nehmen</label>
@@ -276,11 +305,6 @@
   <div id="mapwrap">
     <div id="map"></div>
     <div id="banner" hidden></div>
-    <div id="legend">
-      <div class="chips" id="chips"></div>
-      <div class="ramp"><span>1×</span><span class="thin"></span><span class="thick"></span><span id="maxlbl"></span></div>
-      <div class="muted">dicker = öfter gefahren (gemeinsame Abschnitte zählen zusammen) · gestrichelt = Luftlinie · Linie anklicken zum Bearbeiten</div>
-    </div>
   </div>
 </div>
 
@@ -341,7 +365,9 @@ function parseText(text) {
   String(text).split(/\r?\n/).forEach(raw => {
     let line = raw.trim();
     if (!line || line.startsWith('#')) return;
-    let count = 1, mode = 'zug', ref = '', op = '';
+    let count = 1, mode = 'zug', ref = '', op = '', date = null;
+    const dm = /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2}))[\s,:;]+/.exec(line);
+    if (dm && parseDate(dm[1])) { date = parseDate(dm[1]); line = line.slice(dm[0].length).trim(); }
     for (let guard = 0; guard < 3; guard++) {
       let m = line.match(/\s*[x×]\s*(\d+)\s*$/i);
       if (m) { count = Math.max(1, +m[1]); line = line.slice(0, m.index).trim(); continue; }
@@ -356,7 +382,9 @@ function parseText(text) {
     const parts = line.split(/\s*(?:->|→|>|–|—)\s*|\s+-\s+/).map(s => s.trim()).filter(Boolean);
     if (parts.length < 2) return;
     const stops = parts.map(p => { const k = norm(p); if (!names.has(k)) names.set(k, p); return k; });
-    trips.push({ id: uid(), stops, legs: stops.slice(1).map(() => (mode === 'zug' ? { mode, line: '', op } : { mode, line: ref })), count });
+    const trip = { id: uid(), stops, legs: stops.slice(1).map(() => (mode === 'zug' ? { mode, line: '', op } : { mode, line: ref })), count };
+    if (date) trip.dates = [date];
+    trips.push(trip);
   });
   return { trips, names };
 }
@@ -407,7 +435,7 @@ function mergeDuplicates() {
   let merged = 0;
   state.trips.forEach(t => {
     const k = tripSig(t), first = bySig.get(k);
-    if (first) { first.count = (first.count || 1) + (t.count || 1); merged++; }
+    if (first) { first.count = (first.count || 1) + (t.count || 1); if (t.dates) first.dates = sortDates((first.dates || []).concat(t.dates)); merged++; }
     else { bySig.set(k, t); out.push(t); }
   });
   state.trips = out;
@@ -921,7 +949,9 @@ function attachAC(input, opts) {
 // ================= Karte =================
 let map = null, layer = null, editLayer = null;
 function initMap() {
-  map = L.map('map', { zoomControl: true }).setView([47.5, 14.3], 7);
+  // Keine Bedienelemente auf der Karte: Zoomen mit Mausrad bzw. zwei Fingern, Kartenwahl in der Leiste
+  map = L.map('map', { zoomControl: false }).setView([47.5, 14.3], 7);
+  map.attributionControl.setPrefix(false);
   const esri = (name, opts) => L.tileLayer(
     'https://server.arcgisonline.com/ArcGIS/rest/services/' + name + '/MapServer/tile/{z}/{y}/{x}',
     Object.assign({ maxZoom: 16, attribution: 'Karte &copy; Esri, HERE, Garmin, OpenStreetMap-Mitwirkende' }, opts || {}));
@@ -949,9 +979,29 @@ function initMap() {
   // zuletzt gewählte Karte merken
   let start = online ? 'OpenStreetMap' : 'Hell';
   try { const s = localStorage.getItem('reisekarte-base'); if (s && bases[s]) start = s; } catch (e) {}
-  bases[start].addTo(map);
-  map.on('baselayerchange', e => { try { localStorage.setItem('reisekarte-base', e.name); } catch (err) {} });
-  L.control.layers(bases, overlays, { collapsed: true }).addTo(map);
+  let current = bases[start];
+  current.addTo(map);
+  const sel = $('baseSel');
+  Object.keys(bases).forEach(n => { const o = el('option', null, n); o.value = n; sel.appendChild(o); });
+  sel.value = start;
+  sel.onchange = () => {
+    map.removeLayer(current);
+    current = bases[sel.value];
+    current.addTo(map);
+    if (typeof current.bringToBack === 'function') current.bringToBack();
+    try { localStorage.setItem('reisekarte-base', sel.value); } catch (err) {}
+  };
+  if (overlays['Bahnstrecken']) {
+    $('railOvWrap').hidden = false;
+    let on = false;
+    try { on = localStorage.getItem('reisekarte-railov') === '1'; } catch (err) {}
+    $('railOv').checked = on;
+    if (on) overlays['Bahnstrecken'].addTo(map);
+    $('railOv').onchange = () => {
+      if ($('railOv').checked) overlays['Bahnstrecken'].addTo(map); else map.removeLayer(overlays['Bahnstrecken']);
+      try { localStorage.setItem('reisekarte-railov', $('railOv').checked ? '1' : '0'); } catch (err) {}
+    };
+  }
   layer = L.layerGroup().addTo(map);
   editLayer = L.layerGroup().addTo(map);
   map.on('click', onMapClick);
@@ -1076,18 +1126,22 @@ function drawAll() {
   const pieces = [];
   items.forEach(it => {
     const s = it.s, r = it.r, col = segColor(s), dash = it.solo ? '7 7' : null;
-    const base = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''))
-      + ' · ' + s.count + (s.count === 1 ? ' Fahrt' : ' Fahrten') + ' · ' + (r ? SRC[r.src] || '' : 'wird noch berechnet');
+    // Verlaufsart nur nennen, wenn sie etwas Besonderes ist (Luftlinie, selbst bearbeitet, noch offen)
+    const extra = !r ? 'wird noch berechnet' : (r.src === 'luftlinie' || r.src === 'hand' || r.src === 'bearbeitet') ? SRC[r.src] : '';
+    const what = (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''));
     it.runs.forEach(rn => {
       const t = max > 1 ? Math.sqrt((rn.total - 1) / (max - 1)) : 0;
+      const head = rn.total > s.count ? 'Hier ' + rn.total + '× gefahren' : s.count + '× gefahren';
+      const sub = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + what + (rn.total > s.count ? ', davon ' + s.count + '× auf dieser Strecke' : '') + (extra ? ' · ' + extra : '');
       pieces.push({ s, col, dash, total: rn.total, w: widthOf('base') + t * widthOf('extra'),
-        ll: it.runs.length === 1 ? it.ll : sliceLL(it, rn.d0, rn.d1),
-        tip: base + (rn.total > s.count ? ' · hier insgesamt ' + rn.total + '× gefahren' : '') });
+        ll: it.runs.length === 1 ? it.ll : sliceLL(it, rn.d0, rn.d1), head, sub });
     });
   });
   pieces.sort((a, b) => a.total - b.total);
   const hook = (pl, pc) => {
-    pl.bindTooltip(pc.tip, { sticky: true });
+    const tt = el('div', 'tt');
+    tt.append(el('strong', null, pc.head), el('div', 'ttsub', pc.sub));
+    pl.bindTooltip(tt, { sticky: true });
     pl.on('click', e => { L.DomEvent.stop(e); if (!edit) segPopup(pc.s, e.latlng); });
     pl.addTo(layer);
   };
@@ -1108,7 +1162,7 @@ function drawAll() {
       save(); renderAll(); runQueue();
     });
   });
-  $('maxlbl').textContent = max > 1 ? max + '×' : '';
+  $('maxlbl').textContent = max > 1 ? 'Am häufigsten gefahrener Abschnitt: ' + max + '×.' : '';
 }
 
 function renderStats() {
@@ -1123,7 +1177,7 @@ function renderStats() {
   const per = { zug: 0, ubahn: 0, tram: 0, bus: 0, fuss: 0 };
   all.forEach(s => { per[s.mode] += s.count; });
   Object.keys(MODES).forEach(m => {
-    if ((m === 'fuss' || m === 'ubahn') && !per[m]) return;
+    if (!per[m]) return;   // nur Verkehrsmittel zeigen, die du benutzt hast
     const c = btn(MODE_SHORT[m] + ' ' + per[m], () => { state.show[m] = !state.show[m]; save(); drawAll(); }, 'chip' + (state.show[m] ? '' : ' off'));
     const sw = el('span', 'sw');
     sw.style.background = colorOf(m);
@@ -1228,6 +1282,7 @@ function banner(text, buttons) {
   map.getContainer().style.cursor = 'crosshair';
 }
 function endEdit() {
+  if (edit && edit.retry) clearTimeout(edit.retry);
   if (edit && edit.mode === 'shape') map.off('moveend', renderShape);
   edit = null;
   editLayer.clearLayers();
@@ -1262,22 +1317,36 @@ function viaBanner(extra) {
     + ' wirklich führt, am besten direkt aufs Gleis bzw. die Straße oder auf einen Bahnhof dieser Strecke. Meist reicht ein Punkt, bei mehreren der Reihe nach. Gesetzt: ' + edit.pts.length + '.', [
     ['Rückgängig', () => { edit.pts.pop(); drawEditMarks(); viaBanner(); }],
     ['Abbrechen', endEdit],
-    ['Fertig', finishVia, 'small primary']
+    ['Fertig', () => finishVia(1), 'small primary']
   ]);
 }
-async function finishVia() {
+// Antwortet der Server nicht, wird alle 5 Sekunden automatisch neu versucht, bis es klappt oder du abbrichst
+const VIA_RETRY_S = 5;
+async function finishVia(attempt) {
+  attempt = typeof attempt === 'number' ? attempt : 1;
+  if (!edit || edit.mode !== 'via') return;
   if (!edit.pts.length) { viaBanner('Setz zuerst mindestens einen Punkt.'); return; }
-  const seg = edit.seg, vias = orient(seg, edit.pts);
-  banner('Berechne den Verlauf über deine Punkte …', []);
+  const mine = edit, seg = edit.seg, vias = orient(seg, edit.pts);
+  clearTimeout(mine.retry);
+  banner('Berechne den Verlauf über deine Punkte …' + (attempt > 1 ? ' (Versuch ' + attempt + ')' : ''), [['Abbrechen', endEdit]]);
   try {
     const r = await computeRoute(seg, vias);
-    if (!edit) return;
+    if (edit !== mine) return;
     if (!r.pts) { viaBanner('Über diese Punkte wurde kein Weg gefunden. Setz sie näher an die Strecke.'); return; }
     r.edited = true;
     state.routes[seg.key] = r;
-    save(); endEdit(); drawAll();
+    save(); endEdit(); drawAll(); renderTrips(); renderIssues();
   } catch (e) {
-    if (edit) viaBanner('Der Datenserver antwortet gerade nicht, versuch es gleich nochmal.');
+    if (edit !== mine) return;
+    let left = VIA_RETRY_S;
+    const tick = () => {
+      if (edit !== mine) return;
+      if (left <= 0) { finishVia(attempt + 1); return; }
+      banner('Der Datenserver antwortet gerade nicht. Neuer Versuch in ' + left + ' s …', [['Abbrechen', endEdit], ['Jetzt versuchen', () => { clearTimeout(mine.retry); finishVia(attempt + 1); }, 'small primary']]);
+      left--;
+      mine.retry = setTimeout(tick, 1000);
+    };
+    tick();
   }
 }
 function startDraw(seg) {
@@ -1508,10 +1577,23 @@ $('qBtn').onclick = () => {
   else { Q.skip.clear(); Q.fails = {}; runQueue(); }
 };
 
+// ================= Daten (Tage) =================
+const isoToday = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const fmtDate = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); return m ? +m[3] + '.' + +m[2] + '.' + m[1] : iso; };
+// 12.3.2025 / 12.03.25 / 2025-03-12 -> 2025-03-12
+function parseDate(t) {
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  m = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(t);
+  if (m) return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  return null;
+}
+const sortDates = ds => ds.slice().sort();
+
 // ================= Formular =================
 let form = null;
 function newForm(mode) {
-  return { editId: null, stops: [{ text: '', pick: null }, { text: '', pick: null }], legs: [{ mode: mode || 'zug', line: '' }], count: 1 };
+  return { editId: null, stops: [{ text: '', pick: null }, { text: '', pick: null }], legs: [{ mode: mode || 'zug', line: '' }], count: 1, dates: [] };
 }
 function formMsg(t, err) { const m = $('formMsg'); m.textContent = t || ''; m.className = 'msg' + (err ? ' err' : ''); }
 function renderForm() {
@@ -1575,6 +1657,9 @@ function renderForm() {
     c.appendChild(row);
   });
   $('tripCount').value = form.count;
+  $('tripDate').value = '';
+  $('tripDate').max = isoToday();
+  renderDateChips();
   $('formTitle').textContent = form.editId ? 'Fahrt bearbeiten' : 'Neue Fahrt';
   $('tripSave').textContent = form.editId ? 'Änderungen speichern' : 'Fahrt speichern';
   $('formCancel').hidden = !form.editId;
@@ -1589,6 +1674,33 @@ $('addStop').onclick = () => {
 };
 $('tripCount').oninput = () => { form.count = Math.max(1, parseInt($('tripCount').value, 10) || 1); };
 $('formCancel').onclick = () => { form = newForm(); renderForm(); formMsg(''); };
+$('tripSort').onchange = () => { try { localStorage.setItem('reisekarte-sort', $('tripSort').value); } catch (e) {} renderTrips(); };
+try { const so = localStorage.getItem('reisekarte-sort'); if (so) $('tripSort').value = so; } catch (e) {}
+function renderDateChips() {
+  const box = $('dateChips');
+  box.textContent = '';
+  sortDates(form.dates).forEach(d => {
+    const c = el('span', 'dchip', fmtDate(d));
+    const x = el('button', null, '×');
+    x.type = 'button';
+    x.title = 'Datum entfernen';
+    x.setAttribute('aria-label', 'Datum ' + fmtDate(d) + ' entfernen');
+    x.onclick = () => { form.dates.splice(form.dates.indexOf(d), 1); renderDateChips(); };
+    c.appendChild(x);
+    box.appendChild(c);
+  });
+}
+// Datum aus dem Feld übernehmen; die Anzahl wächst mit, wenn mehr Daten als Fahrten eingetragen sind
+function takeDate() {
+  const v = $('tripDate').value;
+  if (!v) return false;
+  form.dates.push(v);
+  $('tripDate').value = '';
+  if (form.dates.length > form.count) { form.count = form.dates.length; $('tripCount').value = form.count; }
+  renderDateChips();
+  return true;
+}
+$('addDate').onclick = () => { if (!takeDate()) $('tripDate').focus(); else $('tripDate').focus(); };
 $('tripForm').addEventListener('submit', e => {
   e.preventDefault();
   if (form.stops.some(s => !s.text.trim())) { formMsg('Fülle alle Halte aus, oder entferne leere mit ×.', true); return; }
@@ -1609,6 +1721,8 @@ $('tripForm').addEventListener('submit', e => {
     legs: form.legs.map(l => (l.mode === 'zug' ? { mode: 'zug', line: '', op: l.op || '' } : { mode: l.mode, line: l.mode === 'fuss' ? '' : l.line.trim() })),
     count: Math.max(1, parseInt($('tripCount').value, 10) || 1)
   };
+  takeDate();
+  if (form.dates.length) { trip.dates = sortDates(form.dates); trip.count = Math.max(trip.count, trip.dates.length); }
   const at = state.trips.findIndex(t => t.id === trip.id);
   if (at >= 0) state.trips[at] = trip; else state.trips.push(trip);
   const wasEdit = !!form.editId;
@@ -1617,6 +1731,7 @@ $('tripForm').addEventListener('submit', e => {
   let merged = '';
   if (twin) {
     twin.count = (twin.count || 1) + trip.count;
+    if (trip.dates) twin.dates = sortDates((twin.dates || []).concat(trip.dates));
     state.trips = state.trips.filter(t => t.id !== trip.id);
     merged = 'Diese Fahrt gab es schon, sie zählt jetzt ' + twin.count + '×.';
   }
@@ -1635,7 +1750,8 @@ function editTrip(t) {
       return { text: pname(k), pick: hasPos(P) ? { label: P.name, lat: P.lat, lon: P.lon, kind: P.kind, known: k } : null };
     }),
     legs: t.legs.map(l => ({ mode: l.mode, line: l.line || '', op: l.op || '' })),
-    count: t.count || 1
+    count: t.count || 1,
+    dates: (t.dates || []).slice()
   };
   showTab('trips');
   renderForm();
@@ -1725,7 +1841,16 @@ function renderTrips() {
   const nWarn = state.trips.filter(t => tripProblems(t, segsAll).length).length;
   $('tripsSum').textContent = 'Fahrten (' + state.trips.length + ')' + (nWarn ? ' · ' + nWarn + ' mit Hinweis' : '');
   $('tripsEmpty').hidden = state.trips.length > 0;
-  state.trips.slice().reverse().forEach(t => {
+  // Fahrten ohne Datum: auch eine 3×-Fahrt mit nur einem Datum hat noch 2 ohne
+  const undated = t => Math.max(0, (t.count || 1) - (t.dates ? t.dates.length : 0));
+  const noDate = state.trips.reduce((a, t) => a + undated(t), 0);
+  if (state.trips.length && noDate) $('tripsSum').textContent += ' · ' + noDate + ' ohne Datum';
+  const latest = t => (t.dates && t.dates.length ? t.dates[t.dates.length - 1] : '');
+  let list = state.trips.slice().reverse();
+  const sort = $('tripSort').value;
+  if (sort === 'date') list.sort((a, b) => latest(b).localeCompare(latest(a)));
+  else if (sort === 'nodate') list.sort((a, b) => (undated(a) ? 0 : 1) - (undated(b) ? 0 : 1));
+  list.forEach(t => {
     const li = el('li');
     const title = el('div', 'ltitle', t.stops.map(pname).join(' → '));
     title.onclick = () => fitTrip(t);
@@ -1744,6 +1869,12 @@ function renderTrips() {
     });
     act.append(btn('Bearbeiten', () => editTrip(t)), del);
     li.append(title, act, meta);
+    if (t.dates && t.dates.length) {
+      const ds = t.dates.slice().reverse();
+      const shown = ds.slice(0, 4).map(fmtDate).join(', ') + (ds.length > 4 ? ' und ' + (ds.length - 4) + ' weitere' : '');
+      const undated = (t.count || 1) - t.dates.length;
+      li.appendChild(el('div', 'ldates', shown + (undated > 0 ? ' · ' + undated + '× ohne Datum' : '')));
+    }
     tripProblems(t, segsAll).forEach(p => li.appendChild(issueRow(p)));
     ul.appendChild(li);
   });

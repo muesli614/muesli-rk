@@ -206,6 +206,15 @@
         <div id="dataMsg" class="msg"></div>
       </div>
       <div class="card">
+        <h2>Strecken neu berechnen</h2>
+        <p class="hint">Berechnet automatisch erstellte Strecken nochmal, mit dem heutigen Netz und der aktuellen Genauigkeit. Von dir bearbeitete oder gezeichnete Strecken bleiben unverändert.</p>
+        <div class="row">
+          <button type="button" id="recalcCity" class="small">Bus, Bim und U-Bahn</button>
+          <button type="button" id="recalcRail" class="small">Züge</button>
+        </div>
+        <div id="recalcMsg" class="msg"></div>
+      </div>
+      <div class="card">
         <h2>Darstellung</h2>
         <p class="hint">Farbe je Verkehrsmittel und Stärke der Linien. Änderungen siehst du sofort auf der Karte.</p>
         <div id="colors" class="colors"></div>
@@ -598,7 +607,8 @@ function simplify(pts, tolM) {
 }
 
 // Durch alle Punkte (Start, Zwischenpunkte, Ziel) der Reihe nach im Netz routen
-function routeThrough(g, pts, snapEnds, snapVia) {
+// tol: wie genau der Verlauf gespeichert wird (Meter Abweichung). Klein = folgt jeder Kurve.
+function routeThrough(g, pts, snapEnds, snapVia, tol) {
   const out = [];
   for (let i = 0; i < pts.length - 1; i++) {
     const snap = Math.max(i === 0 ? snapEnds : snapVia, i === pts.length - 2 ? snapEnds : snapVia);
@@ -608,7 +618,7 @@ function routeThrough(g, pts, snapEnds, snapVia) {
     if (r.len > straight * 3 + 15000) return { fail: 'umweg' };
     out.push(...r.pts);
   }
-  return { pts: simplify(out, 50) };
+  return { pts: simplify(out, tol || 5) };
 }
 
 async function graphRoute(pts, kind) {
@@ -617,7 +627,7 @@ async function graphRoute(pts, kind) {
   const radius = city ? Math.min(10000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
   const filter = kind === 'tram' ? TRAM_FILTER : kind === 'subway' ? SUBWAY_FILTER : RAIL_FILTER;
   const els = await overpass('[out:json][timeout:80];' + filter + around(pts, radius) + ';out geom;');
-  return routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000);
+  return routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000, city ? 4 : 15);
 }
 
 // Linien suchen, die beim Start und beim Ziel vorbeikommen (mit Nummer nur diese Linie, ohne Nummer jede).
@@ -634,7 +644,7 @@ async function lineRoute(pts, kind, ref, nearM) {
   const rels = (await overpass(q)).filter(e => e.type === 'relation');
   let best = null;
   rels.forEach(rel => {
-    const res = routeThrough(buildGraph(linesFrom([rel])), pts, nearM, 1500);
+    const res = routeThrough(buildGraph(linesFrom([rel])), pts, nearM, 1500, 4);
     if (!res.pts) return;
     let len = 0;
     for (let i = 1; i < res.pts.length; i++) len += hav(res.pts[i - 1][0], res.pts[i - 1][1], res.pts[i][0], res.pts[i][1]);
@@ -653,7 +663,7 @@ async function roadRoute(pts) {
     try {
       const r = await fetch(base + coords + '?overview=full&geometries=geojson', { signal: ctl.signal });
       const j = await r.json();
-      if (j.code === 'Ok' && j.routes && j.routes[0]) return { pts: simplify(j.routes[0].geometry.coordinates.map(c => [c[1], c[0]]), 40) };
+      if (j.code === 'Ok' && j.routes && j.routes[0]) return { pts: simplify(j.routes[0].geometry.coordinates.map(c => [c[1], c[0]]), 4) };
       if (j.code === 'NoRoute') return { fail: 'nopath' };
       throw new Error(j.message || ('HTTP ' + r.status));
     } catch (e) { lastErr = e; } finally { clearTimeout(to); }
@@ -1510,6 +1520,26 @@ function renderColors() {
 function renderWidths() {
   ['base', 'extra'].forEach(k => { $('w-' + k).value = widthOf(k); $('w-' + k + '-out').textContent = widthOf(k); });
 }
+function recalcButton(id, modes, label) {
+  const b = $(id);
+  b.onclick = () => {
+    const keys = [...segments().values()].filter(sg => modes.includes(sg.mode) && state.routes[sg.key] && !state.routes[sg.key].edited).map(sg => sg.key);
+    const m = $('recalcMsg');
+    if (!keys.length) { m.textContent = 'Keine automatisch berechneten ' + label + ' vorhanden.'; return; }
+    if (!b.dataset.armed) {
+      b.dataset.armed = '1'; b.classList.add('danger');
+      m.textContent = keys.length + ' ' + label + ' neu berechnen? Zum Bestätigen nochmal klicken.';
+      setTimeout(() => { delete b.dataset.armed; b.classList.remove('danger'); }, 4000);
+      return;
+    }
+    delete b.dataset.armed; b.classList.remove('danger');
+    keys.forEach(k => { delete state.routes[k]; });
+    m.textContent = keys.length + ' ' + label + ' werden neu berechnet, siehe Statuszeile unten.';
+    save(); renderAll(); runQueue();
+  };
+}
+recalcButton('recalcCity', ['bus', 'tram', 'ubahn'], 'Strecken mit Bus, Bim oder U-Bahn');
+recalcButton('recalcRail', ['zug'], 'Zugstrecken');
 $('colorsReset').onclick = () => { state.colors = {}; state.width = {}; save(); renderColors(); renderWidths(); drawAll(); renderTrips(); };
 
 // ================= Start =================

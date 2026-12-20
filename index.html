@@ -102,6 +102,9 @@
   .sub-ac { grid-column: 1 / -1; display: flex; gap: 6px; }
   .sub-ac .ac { flex: 1; }
   .empty { color: var(--muted); margin: 0; }
+  .warn { grid-column: 1 / -1; color: var(--accent); font-size: 12.5px; cursor: pointer; overflow-wrap: anywhere; }
+  .warn:hover { text-decoration: underline; }
+  .issues { display: flex; flex-direction: column; gap: 6px; }
   .colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; }
   .colors label { display: flex; align-items: center; gap: 8px; color: var(--fg); }
   .slider { display: grid; grid-template-columns: 1fr 2.2em; grid-template-areas: "lab out" "rng rng"; gap: 2px 8px; align-items: center; }
@@ -148,6 +151,8 @@
   .pop { display: flex; flex-direction: column; gap: 5px; min-width: 220px; }
   .pop strong { font-size: 14px; }
   .pop .btns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .linerow { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+  .linerow input { width: 90px; padding: 4px 7px; }
   .maperr { position: absolute; inset: 0; display: grid; place-items: center; color: #333; padding: 20px; text-align: center; }
 
   @media (max-width: 900px) {
@@ -197,6 +202,11 @@
     </section>
 
     <section class="pane" id="tab-data" hidden>
+      <div class="card">
+        <div class="row between"><h2>Hinweise</h2><span class="muted" id="issuesSum"></span></div>
+        <p class="hint">Strecken, die wahrscheinlich nicht stimmen. Klick auf einen Hinweis zeigt die Strecke. Häufigste Ursachen: ein fehlender Umstieg (Fahrt bearbeiten und den Umstiegshalt ergänzen, bei Haltestellenwechsel mit „Zu Fuß“), eine falsche Haltestelle (unter „Orte“ → „Suchen“) oder eine falsche Linie (im Menü der Strecke festlegen).</p>
+        <div id="issues" class="issues"></div>
+      </div>
       <div class="card">
         <h2>Sicherung</h2>
         <p class="hint">Alles wird im Browser gespeichert. Exportiere ab und zu eine Sicherung. Mit derselben Datei überträgst du die Karte aufs Tablet, samt fertig berechneten Strecken.</p>
@@ -638,23 +648,54 @@ async function graphRoute(pts, kind) {
 // Jede gefundene Linie wird einzeln durchgerechnet, genommen wird die mit dem kürzesten Weg.
 const STOP_KINDS = /haltestelle|bahnhof|station|busbahnhof/i;
 function nearFor(P) { return P && P.src === 'auswahl' && STOP_KINDS.test(P.kind || '') ? 400 : 1500; }
-async function lineRoute(pts, kind, ref, nearM) {
+// Haltestellen einer Linie (Mitglieder mit Rolle stop/platform), Wege als Mittelpunkt
+function stopMembers(rel) {
+  const out = [];
+  (rel.members || []).forEach(m => {
+    if (!/^(stop|platform)/.test(m.role || '')) return;
+    if (m.type === 'node' && isFinite(m.lat)) out.push({ lat: m.lat, lon: m.lon });
+    else if (m.geometry && m.geometry.length) {
+      const g = m.geometry.filter(Boolean);
+      out.push({ lat: g.reduce((a, p) => a + p.lat, 0) / g.length, lon: g.reduce((a, p) => a + p.lon, 0) / g.length });
+    }
+  });
+  return out;
+}
+function nearestStop(stops, P) {
+  let best = null;
+  stops.forEach(q => { const d = hav(P.lat, P.lon, q.lat, q.lon); if (!best || d < best.d) best = { p: q, d }; });
+  return best;
+}
+// rA/rB: wie weit eine Haltestelle der Linie vom Start bzw. Ziel entfernt sein darf.
+// Bei genau gewählten Haltestellen klein, damit nur Linien zählen, die dort wirklich halten.
+async function lineRoute(pts, kind, ref, rA, rB) {
   const r = String(ref || '').replace(/[^0-9A-Za-zÄÖÜäöüß /-]/g, '').trim();
   const routeRe = kind === 'tram' ? '^tram$' : kind === 'subway' ? '^subway$' : '^(bus|trolleybus|coach)$';
   const refFilter = r ? '["ref"~"(^|;)' + r + '(;|$)",i]' : '';
   const A = pts[0], B = pts[pts.length - 1];
+  const qA = Math.max(rA, 400), qB = Math.max(rB, 400);
   const q = '[out:json][timeout:60];relation["type"="route"]["route"~"' + routeRe + '"]' + refFilter
-    + around([A], nearM) + '->.a;relation.a' + around([B], nearM) + ';out geom;';
+    + around([A], qA) + '->.a;relation.a' + around([B], qB) + ';out geom;';
   const rels = (await overpass(q)).filter(e => e.type === 'relation');
   let best = null;
   rels.forEach(rel => {
-    const res = routeThrough(buildGraph(linesFrom([rel])), pts, nearM, 1500, 4);
+    const stops = stopMembers(rel);
+    let a = A, b = B, verified = false, snapA = qA, snapB = qB;
+    if (stops.length) {
+      const sa = nearestStop(stops, A), sb = nearestStop(stops, B);
+      if (sa.d > rA || sb.d > rB) return;          // Linie hält nicht an beiden Orten
+      a = sa.p; b = sb.p; verified = true; snapA = snapB = 300;
+    }
+    const P = [a, ...pts.slice(1, -1), b];
+    const res = routeThrough(buildGraph(linesFrom([rel])), P, Math.max(snapA, snapB), 1500, 4);
     if (!res.pts) return;
     let len = 0;
     for (let i = 1; i < res.pts.length; i++) len += hav(res.pts[i - 1][0], res.pts[i - 1][1], res.pts[i][0], res.pts[i][1]);
-    if (!best || len < best.len) best = { pts: res.pts, len, ref: rel.tags && rel.tags.ref ? String(rel.tags.ref) : '' };
+    const cand = { pts: res.pts, len, verified, ref: rel.tags && rel.tags.ref ? String(rel.tags.ref) : '' };
+    // Linien mit nachgewiesenen Haltestellen gehen vor, danach die kürzere
+    if (!best || (cand.verified && !best.verified) || (cand.verified === best.verified && len < best.len)) best = cand;
   });
-  return best ? { pts: best.pts, ref: best.ref } : { fail: 'line' };
+  return best ? { pts: best.pts, ref: best.ref, verified: best.verified } : { fail: 'line' };
 }
 
 const OSRM = ['https://router.project-osrm.org/route/v1/driving/', 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'];
@@ -683,11 +724,14 @@ async function computeRoute(seg, vias) {
     res = await graphRoute(pts, 'rail'); src = 'gleis';
   } else {
     // Bus, Bim, U-Bahn: zuerst eine Linie suchen, die beide Orte bedient, sonst Straßen bzw. Gleisnetz
-    const near = Math.max(nearFor(A), nearFor(B));
+    const rad = P => nearFor(P) === 400 ? 250 : 1500;
     const kind = seg.mode === 'tram' ? 'tram' : seg.mode === 'ubahn' ? 'subway' : 'bus';
     const what = { tram: 'Straßenbahnlinie', subway: 'U-Bahn-Linie', bus: 'Buslinie' }[kind];
-    res = await lineRoute(pts, kind, seg.line, near); src = 'linie';
-    if (res.pts) { if (!seg.line && res.ref) note = 'Erkannte Linie: ' + res.ref + '.'; }
+    res = await lineRoute(pts, kind, seg.line, rad(A), rad(B)); src = 'linie';
+    if (res.pts) {
+      if (!seg.line && res.ref) note = 'Erkannte Linie: ' + res.ref + '.';
+      if (!res.verified) note = (note ? note + ' ' : '') + 'Haltestellen der Linie sind in OpenStreetMap nicht eingetragen, bitte prüfen.';
+    }
     else note = (seg.line ? 'Linie ' + seg.line + ' nicht gefunden oder kommt nicht an beiden Orten vorbei' : 'Keine ' + what + ' gefunden, die an beiden Orten vorbeikommt')
       + (kind === 'bus' ? ', über die Straßen berechnet.' : kind === 'tram' ? ', über das Straßenbahnnetz berechnet.' : ', über das U-Bahn-Netz berechnet.');
     if (!res.pts) {
@@ -979,6 +1023,27 @@ function segPopup(seg, latlng) {
   box.appendChild(el('div', null, r ? SRC[r.src] + (r.vias ? ' über ' + r.vias.length + ' Zwischenpunkt(e)' : '') : 'Wird noch berechnet.'));
   if (r && r.note) box.appendChild(el('div', 'muted', r.note));
   if (r) box.appendChild(el('div', 'muted', 'Fixiert: wird nicht mehr von selbst neu berechnet.'));
+  if (seg.mode === 'bus' || seg.mode === 'tram' || seg.mode === 'ubahn') {
+    const row = el('div', 'linerow');
+    const inp = el('input');
+    inp.id = 'seg-line';
+    inp.placeholder = seg.mode === 'ubahn' ? 'z. B. U3' : 'z. B. 63';
+    inp.setAttribute('aria-label', 'Tatsächliche Linie');
+    inp.value = seg.line || '';
+    const lab = el('label', null, 'Linie');
+    lab.htmlFor = 'seg-line';
+    const go = btn(seg.line ? 'Ändern' : 'Festlegen', () => { map.closePopup(); setSegLine(seg, inp.value); }, 'small');
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+    row.append(lab, inp, go);
+    box.appendChild(row);
+    box.appendChild(el('div', 'muted', 'Leer lassen = Linie automatisch erkennen. Danach wird die Strecke neu berechnet.'));
+  }
+  const prob = segProblem(seg);
+  if (prob) {
+    const w = el('div', 'warn', '⚠ ' + prob);
+    w.style.cursor = 'default';
+    box.appendChild(w);
+  }
   const b = el('div', 'btns');
   b.append(
     btn('Verlauf bearbeiten', () => { map.closePopup(); startShape(seg); }, 'small primary'),
@@ -989,6 +1054,10 @@ function segPopup(seg, latlng) {
       state.routes[seg.key] = { from: [A.lat, A.lon], to: [B.lat, B.lon], pts: null, src: 'luftlinie', edited: true };
       map.closePopup(); save(); drawAll();
     }),
+    ...(prob ? [btn('Passt so', () => {
+      state.routes[seg.key].ok = true;
+      map.closePopup(); save(); renderAll();
+    })] : []),
     btn('Neu berechnen', () => {
       delete state.routes[seg.key];
       Q.prio = seg.key;
@@ -997,6 +1066,22 @@ function segPopup(seg, latlng) {
   );
   box.appendChild(b);
   L.popup({ maxWidth: 300 }).setLatLng(latlng).setContent(box).openOn(map);
+}
+
+// Linie einer Strecke festlegen: ändert alle Fahrten, die diese Strecke nutzen, und rechnet neu
+function setSegLine(seg, line) {
+  const ln = String(line || '').trim();
+  state.trips.forEach(t => {
+    for (let i = 0; i < t.stops.length - 1; i++) {
+      const lg = t.legs[i];
+      if (lg && segOf(lg.mode || 'zug', lg.line, t.stops[i], t.stops[i + 1]).key === seg.key) lg.line = ln;
+    }
+  });
+  const nk = segOf(seg.mode, ln, seg.k1, seg.k2).key;
+  if (nk !== seg.key) delete state.routes[nk];
+  else delete state.routes[seg.key];
+  Q.prio = nk;
+  save(); renderAll(); runQueue();
 }
 
 let edit = null;
@@ -1232,7 +1317,7 @@ async function runQueue() {
       state.routes[job.key] = r;
       if (Q.prio === job.key) Q.prio = null;
       if (r.pts) routed++; else failed++;
-      save(); drawAll();
+      save(); drawAll(); renderTrips(); renderIssues();
       await sleep(1200);
     }
   } catch (e) {
@@ -1434,10 +1519,66 @@ function legPills(t) {
   });
   return out;
 }
+// ================= Hinweise =================
+// Strecken, die vermutlich nicht stimmen. Von dir bearbeitete oder als „passt so“ markierte zählen nicht.
+function segProblem(seg) {
+  if (!ROUTED(seg.mode)) return null;
+  const r = routeOf(seg);
+  if (!r || r.edited || r.ok) return null;
+  if (r.src === 'luftlinie') return 'Kein Verlauf gefunden, nur Luftlinie';
+  if (seg.mode !== 'zug' && (r.src === 'strasse' || r.src === 'bimgleis' || r.src === 'ubahngleis'))
+    return seg.line ? 'Linie ' + seg.line + ' hält nicht an beiden Halten' : 'Keine Linie gefunden, die an beiden Halten hält';
+  if (r.note && /bitte prüfen/.test(r.note)) return 'Haltestellen der Linie in OpenStreetMap nicht eingetragen';
+  return null;
+}
+function tripProblems(t, segs) {
+  const out = [];
+  t.stops.forEach(k => { const P = state.places[k]; if (P && P.status === 'fail') out.push({ text: pname(k) + ': Ort nicht gefunden', place: k }); });
+  for (let i = 0; i < t.stops.length - 1; i++) {
+    const lg = t.legs[i];
+    if (!lg || t.stops[i] === t.stops[i + 1]) continue;
+    const seg = segs.get(segOf(lg.mode || 'zug', lg.line, t.stops[i], t.stops[i + 1]).key);
+    const pr = seg && segProblem(seg);
+    if (pr) out.push({ text: MODE_SHORT[seg.mode] + ' ' + pname(t.stops[i]) + ' – ' + pname(t.stops[i + 1]) + ': ' + pr, seg });
+  }
+  return out;
+}
+function showSeg(seg) {
+  if (!map) return;
+  const A = state.places[seg.k1], B = state.places[seg.k2], r = routeOf(seg);
+  const ll = [[A.lat, A.lon], ...((r && r.pts) || []), [B.lat, B.lon]];
+  map.fitBounds(ll, { padding: [60, 60], maxZoom: 16 });
+  segPopup(seg, { lat: ll[Math.floor(ll.length / 2)][0], lng: ll[Math.floor(ll.length / 2)][1] });
+}
+function issueRow(p) {
+  const w = el('div', 'warn', '⚠ ' + p.text);
+  w.title = 'Auf der Karte zeigen';
+  w.onclick = () => {
+    if (p.seg) showSeg(p.seg);
+    else { showTab('places'); }
+  };
+  return w;
+}
+function renderIssues() {
+  const segs = segments(), box = $('issues');
+  box.textContent = '';
+  const seen = new Set(), list = [];
+  state.trips.forEach(t => tripProblems(t, segs).forEach(p => {
+    const k = p.seg ? p.seg.key : 'p:' + p.place;
+    if (!seen.has(k)) { seen.add(k); list.push(p); }
+  }));
+  $('issuesSum').textContent = list.length ? list.length + ' Hinweis' + (list.length === 1 ? '' : 'e') : 'Keine Hinweise';
+  if (!list.length) { box.appendChild(el('p', 'hint', 'Alles in Ordnung: Jede Strecke folgt einer Linie bzw. den Gleisen, und alle Orte wurden gefunden.')); return; }
+  list.forEach(p => box.appendChild(issueRow(p)));
+  return list.length;
+}
+
 function renderTrips() {
   const ul = $('trips');
   ul.textContent = '';
-  $('tripsSum').textContent = 'Fahrten (' + state.trips.length + ')';
+  const segsAll = segments();
+  const nWarn = state.trips.filter(t => tripProblems(t, segsAll).length).length;
+  $('tripsSum').textContent = 'Fahrten (' + state.trips.length + ')' + (nWarn ? ' · ' + nWarn + ' mit Hinweis' : '');
   $('tripsEmpty').hidden = state.trips.length > 0;
   state.trips.slice().reverse().forEach(t => {
     const li = el('li');
@@ -1458,6 +1599,7 @@ function renderTrips() {
     });
     act.append(btn('Bearbeiten', () => editTrip(t)), del);
     li.append(title, act, meta);
+    tripProblems(t, segsAll).forEach(p => li.appendChild(issueRow(p)));
     ul.appendChild(li);
   });
 }
@@ -1506,7 +1648,7 @@ function renderPlaces() {
   });
   if (!use.size) ul.appendChild(el('li', 'empty', 'Noch keine Orte.'));
 }
-function renderAll() { renderTrips(); renderPlaces(); drawAll(); renderQueue(); }
+function renderAll() { renderTrips(); renderPlaces(); renderIssues(); drawAll(); renderQueue(); }
 
 // ================= Reiter =================
 function showTab(name) {

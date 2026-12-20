@@ -268,7 +268,7 @@
     <div id="legend">
       <div class="chips" id="chips"></div>
       <div class="ramp"><span>1×</span><span class="thin"></span><span class="thick"></span><span id="maxlbl"></span></div>
-      <div class="muted">dicker = öfter gefahren · gestrichelt = Luftlinie · Linie anklicken zum Bearbeiten</div>
+      <div class="muted">dicker = öfter gefahren (gemeinsame Abschnitte zählen zusammen) · gestrichelt = Luftlinie · Linie anklicken zum Bearbeiten</div>
     </div>
   </div>
 </div>
@@ -385,6 +385,22 @@ function load() {
   try { d = JSON.parse(localStorage.getItem(KEY1)); } catch (e) { d = null; }
   if (d && typeof d.text === 'string') { state = adopt(d); save(); return 'v1'; }
   return 'new';
+}
+
+// Fahrten mit gleichen Halten (in gleicher Richtung), gleichen Verkehrsmitteln, Linien und Betreibern sind dieselbe Fahrt
+function tripSig(t) {
+  return t.stops.join('>') + '|' + t.legs.map(l => (l.mode || 'zug') + ':' + normLine(l.line) + ':' + (l.op || '')).join(',');
+}
+function mergeDuplicates() {
+  const bySig = new Map(), out = [];
+  let merged = 0;
+  state.trips.forEach(t => {
+    const k = tripSig(t), first = bySig.get(k);
+    if (first) { first.count = (first.count || 1) + (t.count || 1); merged++; }
+    else { bySig.set(k, t); out.push(t); }
+  });
+  state.trips = out;
+  return merged;
 }
 
 // ================= Strecken =================
@@ -930,14 +946,100 @@ function initMap() {
   map.on('click', onMapClick);
 }
 
+// ================= Gemeinsame Abschnitte zusammenzählen =================
+// Jede Linie wird in kurzen Schritten abgetastet. An jeder Stelle wird geschaut, welche anderen Linien
+// dort in dieselbe Richtung verlaufen (bis 25 m daneben). Deren Fahrten werden dazugezählt, und die Linie
+// wird in Abschnitte gleicher Summe zerlegt, die dann entsprechend dick gezeichnet werden.
+let OV_CACHE = { sig: null, map: null };
+const OV_TOL = 25, OV_CELL = 250, OV_KX = 111320 * Math.cos(47.5 * Math.PI / 180), OV_KY = 110540;
+function overlapRuns(items) {
+  items.forEach(it => {
+    it.xy = it.ll.map(p => [p[1] * OV_KX, p[0] * OV_KY]);
+    it.cum = [0];
+    for (let i = 1; i < it.xy.length; i++) it.cum.push(it.cum[i - 1] + Math.hypot(it.xy[i][0] - it.xy[i - 1][0], it.xy[i][1] - it.xy[i - 1][1]));
+    it.len = it.cum[it.cum.length - 1];
+  });
+  const totalLen = items.reduce((a, it) => a + (it.solo ? 0 : it.len), 0);
+  const step = Math.max(40, totalLen / 150000);   // bei sehr vielen Strecken etwas gröber abtasten
+  const grid = new Map(), key = (cx, cy) => cx + ',' + cy;
+  items.forEach((it, ii) => {
+    if (it.solo) return;
+    for (let e = 0; e < it.xy.length - 1; e++) {
+      const a = it.xy[e], b = it.xy[e + 1], n = Math.max(1, Math.ceil((it.cum[e + 1] - it.cum[e]) / (OV_CELL / 2)));
+      let last = null;
+      for (let k = 0; k <= n; k++) {
+        const kk = key(Math.floor((a[0] + (b[0] - a[0]) * k / n) / OV_CELL), Math.floor((a[1] + (b[1] - a[1]) * k / n) / OV_CELL));
+        if (kk === last) continue;
+        last = kk;
+        let arr = grid.get(kk);
+        if (!arr) { arr = []; grid.set(kk, arr); }
+        arr.push(ii, e);
+      }
+    }
+  });
+  items.forEach((it, ii) => {
+    if (it.solo || it.len === 0) { it.runs = [{ d0: 0, d1: it.len, total: it.count }]; return; }
+    const n = Math.max(2, Math.ceil(it.len / step)), tot = [];
+    let e = 0;
+    for (let k = 0; k <= n; k++) {
+      const d = it.len * k / n;
+      while (e < it.xy.length - 2 && it.cum[e + 1] < d) e++;
+      const a = it.xy[e], b = it.xy[e + 1], sl = (it.cum[e + 1] - it.cum[e]) || 1, f = (d - it.cum[e]) / sl;
+      const x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f, ux = (b[0] - a[0]) / sl, uy = (b[1] - a[1]) / sl;
+      const cx = Math.floor(x / OV_CELL), cy = Math.floor(y / OV_CELL), hit = new Set();
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const arr = grid.get(key(cx + dx, cy + dy));
+        if (!arr) continue;
+        for (let q = 0; q < arr.length; q += 2) {
+          const jj = arr[q];
+          if (jj === ii || hit.has(jj)) continue;
+          const o = items[jj], p0 = o.xy[arr[q + 1]], p1 = o.xy[arr[q + 1] + 1];
+          const vx = p1[0] - p0[0], vy = p1[1] - p0[1], L2 = vx * vx + vy * vy;
+          if (!L2) continue;
+          const t = Math.max(0, Math.min(1, ((x - p0[0]) * vx + (y - p0[1]) * vy) / L2));
+          if (Math.hypot(x - (p0[0] + t * vx), y - (p0[1] + t * vy)) > OV_TOL) continue;
+          if (Math.abs((ux * vx + uy * vy) / Math.sqrt(L2)) < 0.8) continue;   // Kreuzungen nicht mitzählen
+          hit.add(jj);
+        }
+      }
+      let sum = it.count;
+      hit.forEach(jj => { sum += items[jj].count; });
+      tot.push(sum);
+    }
+    // einzelne Ausreißer glätten (z. B. kurz an einer Kreuzung)
+    for (let k = 1; k < tot.length - 1; k++) if (tot[k - 1] === tot[k + 1] && tot[k] !== tot[k - 1]) tot[k] = tot[k - 1];
+    const runs = [];
+    let start = 0;
+    for (let k = 1; k <= tot.length; k++) {
+      if (k === tot.length || tot[k] !== tot[start]) {
+        runs.push({ d0: start === 0 ? 0 : it.len * (start - .5) / n, d1: k === tot.length ? it.len : it.len * (k - .5) / n, total: tot[start] });
+        start = k;
+      }
+    }
+    it.runs = runs;
+  });
+}
+// Teilstück einer Linie zwischen zwei Entfernungen, mit allen Originalpunkten dazwischen
+function sliceLL(it, d0, d1) {
+  const at = d => {
+    let e = 0;
+    while (e < it.cum.length - 2 && it.cum[e + 1] < d) e++;
+    const f = (d - it.cum[e]) / ((it.cum[e + 1] - it.cum[e]) || 1), a = it.ll[e], b = it.ll[e + 1];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  };
+  const out = [at(d0)];
+  for (let i = 0; i < it.cum.length; i++) if (it.cum[i] > d0 && it.cum[i] < d1) out.push(it.ll[i]);
+  out.push(at(d1));
+  return out;
+}
+
 function drawAll() {
   renderStats();
   if (!map) return;
   layer.clearLayers();
   const segs = [...segments().values()];
-  let max = 1;
-  segs.forEach(s => { if (ROUTED(s.mode)) max = Math.max(max, s.count); });
-  segs.sort((a, b) => a.count - b.count).forEach(s => {
+  const items = [];
+  segs.forEach(s => {
     if (!state.show[s.mode]) return;
     const A = state.places[s.k1], B = state.places[s.k2];
     if (!hasPos(A) || !hasPos(B)) return;
@@ -947,22 +1049,40 @@ function drawAll() {
       return;
     }
     const r = routeOf(s);
-    // Farbe = Verkehrsmittel, Dicke = wie oft gefahren
-    const t = max > 1 ? Math.sqrt((s.count - 1) / (max - 1)) : 0, col = segColor(s);
-    const ll = r && r.pts ? [[A.lat, A.lon], ...r.pts, [B.lat, B.lon]] : [[A.lat, A.lon], [B.lat, B.lon]];
-    const dash = r && r.pts ? null : '7 7';
-    const tip = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''))
+    const real = !!(r && r.pts);
+    items.push({ s, r, count: s.count, solo: !real, ll: real ? [[A.lat, A.lon], ...r.pts, [B.lat, B.lon]] : [[A.lat, A.lon], [B.lat, B.lon]] });
+  });
+  // Ergebnis merken: neu gerechnet wird nur, wenn sich Strecken oder Anzahlen geändert haben (nicht bei Farben, Stärke …)
+  const sig = items.map(it => it.s.key + ':' + it.count + ':' + (it.solo ? 's' : it.ll.length + ':' + it.ll.reduce((a, p) => a + p[0] * 3 + p[1], 0).toFixed(5))).join('|');
+  if (OV_CACHE.sig === sig) items.forEach(it => Object.assign(it, OV_CACHE.map.get(it.s.key)));
+  else {
+    overlapRuns(items);
+    OV_CACHE = { sig, map: new Map(items.map(it => [it.s.key, { runs: it.runs, cum: it.cum, len: it.len }])) };
+  }
+  let max = 1;
+  items.forEach(it => it.runs.forEach(rn => { max = Math.max(max, rn.total); }));
+  // Zeichnen in drei Durchgängen, damit weiße Ränder nie über farbigen Linien liegen; dicke Abschnitte obenauf
+  const pieces = [];
+  items.forEach(it => {
+    const s = it.s, r = it.r, col = segColor(s), dash = it.solo ? '7 7' : null;
+    const base = pname(s.k1) + ' – ' + pname(s.k2) + ' · ' + (s.mode === 'zug' ? opsText(s) : MODE_SHORT[s.mode] + (s.line ? ' ' + s.line : ''))
       + ' · ' + s.count + (s.count === 1 ? ' Fahrt' : ' Fahrten') + ' · ' + (r ? SRC[r.src] || '' : 'wird noch berechnet');
-    const w = widthOf('base') + t * widthOf('extra');
-    const glow = L.polyline(ll, { color: col, weight: Math.max(10, w * 2.2), opacity: .1 });
-    const casing = L.polyline(ll, { color: '#fff', weight: w + Math.min(3, 1 + w * .4), opacity: .9, interactive: false, dashArray: dash });
-    const main = L.polyline(ll, { color: col, weight: w, opacity: 1, dashArray: dash });
-    glow.addTo(layer); casing.addTo(layer); main.addTo(layer);
-    [glow, main].forEach(pl => {
-      pl.bindTooltip(tip, { sticky: true });
-      pl.on('click', e => { L.DomEvent.stop(e); if (!edit) segPopup(s, e.latlng); });
+    it.runs.forEach(rn => {
+      const t = max > 1 ? Math.sqrt((rn.total - 1) / (max - 1)) : 0;
+      pieces.push({ s, col, dash, total: rn.total, w: widthOf('base') + t * widthOf('extra'),
+        ll: it.runs.length === 1 ? it.ll : sliceLL(it, rn.d0, rn.d1),
+        tip: base + (rn.total > s.count ? ' · hier insgesamt ' + rn.total + '× gefahren' : '') });
     });
   });
+  pieces.sort((a, b) => a.total - b.total);
+  const hook = (pl, pc) => {
+    pl.bindTooltip(pc.tip, { sticky: true });
+    pl.on('click', e => { L.DomEvent.stop(e); if (!edit) segPopup(pc.s, e.latlng); });
+    pl.addTo(layer);
+  };
+  pieces.forEach(pc => hook(L.polyline(pc.ll, { color: pc.col, weight: Math.max(10, pc.w * 2.2), opacity: .1 }), pc));
+  pieces.forEach(pc => L.polyline(pc.ll, { color: '#fff', weight: pc.w + Math.min(3, 1 + pc.w * .4), opacity: .9, interactive: false, dashArray: pc.dash }).addTo(layer));
+  pieces.forEach(pc => hook(L.polyline(pc.ll, { color: pc.col, weight: pc.w, opacity: 1, dashArray: pc.dash }), pc));
   const use = usage();
   use.forEach((n, k) => {
     const P = state.places[k];
@@ -1475,10 +1595,18 @@ $('tripForm').addEventListener('submit', e => {
   const at = state.trips.findIndex(t => t.id === trip.id);
   if (at >= 0) state.trips[at] = trip; else state.trips.push(trip);
   const wasEdit = !!form.editId;
+  // Gleiche Fahrt schon vorhanden? Dann zusammenführen statt doppelt speichern
+  const twin = state.trips.find(t => t.id !== trip.id && tripSig(t) === tripSig(trip));
+  let merged = '';
+  if (twin) {
+    twin.count = (twin.count || 1) + trip.count;
+    state.trips = state.trips.filter(t => t.id !== trip.id);
+    merged = 'Diese Fahrt gab es schon, sie zählt jetzt ' + twin.count + '×.';
+  }
   const lastMode = [...trip.legs].reverse().find(l => l.mode !== 'fuss');
   form = newForm(lastMode ? lastMode.mode : 'zug');
   save(); renderForm(); renderAll(); runQueue();
-  formMsg(wasEdit ? 'Änderungen gespeichert.' : 'Fahrt gespeichert.');
+  formMsg(merged || (wasEdit ? 'Änderungen gespeichert.' : 'Fahrt gespeichert.'));
   fitTrip(trip);
 });
 
@@ -1683,7 +1811,7 @@ $('file').onchange = e => {
     box.append(
       el('span', 'muted', 'Die Datei enthält ' + d.trips.length + ' Fahrten und ersetzt alles, was gerade gespeichert ist.'),
       btn('Ersetzen', () => {
-        state = d; save(); box.hidden = true;
+        state = d; mergeDuplicates(); save(); box.hidden = true;
         form = newForm(); $('hbf').checked = state.hbf;
         renderForm(); renderColors(); renderWidths(); renderAll(); fitAll(); runQueue();
         dataMsg('Importiert.');
@@ -1702,8 +1830,9 @@ $('bulkAdd').onclick = () => {
   if (!trips.length) { m.textContent = 'Keine Fahrten erkannt. Schreib eine pro Zeile, die Orte getrennt mit „ - “.'; m.className = 'msg err'; return; }
   names.forEach((name, k) => { if (!state.places[k]) state.places[k] = { name, status: 'pending' }; });
   state.trips.push(...trips);
+  const dup = mergeDuplicates();
   $('bulk').value = '';
-  m.textContent = trips.length + ' Fahrt(en) hinzugefügt. Orte und Strecken werden jetzt berechnet.';
+  m.textContent = trips.length + ' Fahrt(en) hinzugefügt' + (dup ? ', davon ' + dup + ' mit schon vorhandenen zusammengeführt' : '') + '. Orte und Strecken werden jetzt berechnet.';
   m.className = 'msg';
   save(); renderAll(); fitAll(); runQueue();
 };
@@ -1753,6 +1882,8 @@ $('colorsReset').onclick = () => { state.colors = {}; state.width = {}; save(); 
 
 // ================= Start =================
 const loaded = load();
+const mergedAtStart = mergeDuplicates();
+if (mergedAtStart) save();
 form = newForm();
 $('hbf').checked = state.hbf;
 let startTab = 'trips';
@@ -1767,6 +1898,7 @@ renderWidths();
 renderAll();
 fitAll();
 if (loaded === 'v1') { Q.done = 'Deine bisherigen Fahrten und berechneten Gleisverläufe wurden übernommen.'; renderQueue(); }
+if (mergedAtStart) { Q.done = (Q.done ? Q.done + ' ' : '') + mergedAtStart + ' doppelt eingetragene Fahrt(en) wurden zusammengeführt.'; renderQueue(); }
 if (map && (pendingPlaces().length || pendingSegs().length)) setTimeout(runQueue, 800);
 </script>
 </body>

@@ -950,8 +950,12 @@ function classify(key, val) {
   if (key === 'place' && /^(city|town|village|hamlet|suburb|quarter|neighbourhood|municipality)$/.test(val)) return { kind: 'Ort (Zentrum)', rank: 3 };
   return null;
 }
-async function photon(q) {
-  const u = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(q) + '&lang=de&limit=12&lat=47.6&lon=14.2&bbox=' + BBOX;
+// Haltestellen-Arten für die zweite, gezielte Suche (sonst verdrängen gleichnamige Straßen die Haltestelle)
+const STOP_TAGS = ['highway:bus_stop', 'railway:tram_stop', 'railway:station', 'railway:halt', 'railway:stop',
+  'public_transport:platform', 'public_transport:stop_position', 'public_transport:station', 'amenity:bus_station'];
+async function photon(q, stopsOnly) {
+  const u = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(q) + '&lang=de&limit=' + (stopsOnly ? 15 : 12) + '&lat=47.6&lon=14.2&bbox=' + BBOX
+    + (stopsOnly ? STOP_TAGS.map(t => '&osm_tag=' + encodeURIComponent(t)).join('') : '');
   const r = await fetch(u);
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return ((await r.json()).features || []).map(f => {
@@ -961,29 +965,38 @@ async function photon(q) {
     let label = p.name;
     if (c.rank < 3 && city && !norm(label).includes(norm(city))) label += ', ' + city;
     const ctx = [p.state || '', p.country && p.country !== 'Österreich' ? p.country : ''].filter(Boolean).join(', ');
-    return { label, kind: c.kind, rank: c.rank, ctx, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
+    return { label, kind: c.kind, rank: c.rank, ctx, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], name: p.name };
   }).filter(Boolean);
 }
 async function photonSuggest(q) {
-  const qs = [q];
-  if (!/bahnhof|hbf|\bbf\b|haltestelle|platz/i.test(q) && q.length >= 3) qs.push(q + ' Bahnhof');
-  const res = await Promise.all(qs.map(photon));
-  return dedupe([].concat(...res));
+  // allgemeine Suche (für Orte) und gezielte Haltestellensuche parallel
+  const [stops, all] = await Promise.all([photon(q, true), photon(q, false)]);
+  return dedupe(stops.concat(all), q);
 }
 async function nominatimSuggest(q) {
   const r = await nominatim(q);
   return dedupe(r.map(x => {
+    if (x.category === 'highway' && x.type !== 'bus_stop') return null;   // Straßen sind keine Haltestellen
     const c = classify(x.category, x.type) || { kind: 'Ort', rank: 4 };
     const parts = String(x.display_name || '').split(',').map(s => s.trim());
     let label = x.name || parts[0];
     if (c.rank < 3 && parts[1] && !norm(label).includes(norm(parts[1]))) label += ', ' + parts[1];
-    return { label, kind: c.kind, rank: c.rank, ctx: '', lat: +x.lat, lon: +x.lon };
-  }));
+    return { label, kind: c.kind, rank: c.rank, ctx: '', lat: +x.lat, lon: +x.lon, name: x.name || parts[0] };
+  }).filter(Boolean), q);
 }
-function dedupe(list) {
-  const out = [];
-  list.forEach((s, i) => { s.order = i; });
-  list.slice().sort((a, b) => a.rank - b.rank || a.order - b.order).forEach(s => {
+// Reihenfolge: Haltestellen, deren Name genau dem Eingetippten entspricht, ganz vorne; dann nach Art
+function dedupe(list, q) {
+  const out = [], nq = norm(q || '');
+  list.forEach((s, i) => {
+    s.order = i;
+    s.score = s.rank;
+    if (nq && s.rank < 3) {
+      const nn = norm(s.name || s.label);
+      if (nn === nq) s.score -= 10;
+      else if (nn.startsWith(nq)) s.score -= 5;
+    }
+  });
+  list.slice().sort((a, b) => a.score - b.score || a.order - b.order).forEach(s => {
     if (out.some(o => norm(o.label) === norm(s.label) && hav(o.lat, o.lon, s.lat, s.lon) < 400)) return;
     out.push(s);
   });
@@ -1037,7 +1050,8 @@ function attachAC(input, opts) {
       show(merged, merged.length ? null : 'Nichts gefunden. Du kannst den Namen trotzdem verwenden und den Punkt später setzen.');
     } catch (e) {
       if (my !== seq) return;
-      if (!suggestFailed) { suggestFailed = true; return query(q); }
+      // Fällt die Haltestellensuche aus, kurz auf die einfachere Suche ausweichen und nach 10 Sekunden wieder probieren
+      if (!suggestFailed) { suggestFailed = true; setTimeout(() => { suggestFailed = false; }, 10000); return query(q); }
       show(local, 'Suche gerade nicht erreichbar. Der Name wird später gesucht, oder du setzt den Punkt unter „Orte“.');
     }
   }

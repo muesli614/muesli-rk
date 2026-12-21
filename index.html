@@ -167,6 +167,14 @@
   .chip { padding: 2px 9px; border-radius: 12px; font-size: 12px; background: #24313a; border: 1px solid #34434d; }
   .chip.off { opacity: .45; text-decoration: line-through; }
   .head .chips { margin-top: 8px; }
+  .period { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .period select { flex: 1; padding: 4px 7px; font-size: 13px; }
+  .period select.on { border-color: var(--accent); color: var(--accent); }
+  .period-custom { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .period-custom[hidden] { display: none; }
+  .period-custom input { flex: 1; padding: 4px 6px; font-size: 13px; }
+  .period-und { margin-top: 6px; font-size: 12.5px; }
+  .period-und[hidden] { display: none; }
   .leaflet-control-attribution { font-size: 10px; opacity: .75; }
   .leaflet-control-attribution:hover { opacity: 1; }
   .chip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
@@ -209,6 +217,14 @@
       </div>
       <div class="sub" id="stats">&nbsp;</div>
       <div class="chips" id="chips" aria-label="Verkehrsmittel ein- und ausblenden"></div>
+      <div class="period">
+        <label for="perSel">Zeitraum</label>
+        <select id="perSel"></select>
+      </div>
+      <div class="period-custom" id="perCustom" hidden>
+        <input type="date" id="perFrom" aria-label="Von"> <span class="muted">bis</span> <input type="date" id="perTo" aria-label="Bis">
+      </div>
+      <label class="chk period-und" id="perUndWrap" hidden><input type="checkbox" id="perUnd"> auch Fahrten ohne Datum (<span id="perUndN">0</span>)</label>
     </header>
     <nav class="tabs" role="tablist">
       <button class="tab on" type="button" data-tab="trips" role="tab">Fahrten</button>
@@ -522,9 +538,23 @@ function segOf(mode, line, a, b) {
   if (mode === 'ubahn' && /^\d$/.test(ln)) ln = 'U' + ln;
   return { key: mode + '|' + ln + '|' + k1 + '|' + k2, mode, line: ln, k1, k2 };
 }
-function segments() {
+// ---- Zeitraum: welche Fahrten auf Karte, Statistik und Export zählen ----
+// Jedes Datum einer Fahrt ist eine Fahrt. Fahrten ohne Datum zählen nur, wenn das ausdrücklich gewünscht ist.
+function period() { const p = state.ui && state.ui.period; return p && (p.from || p.to) ? p : null; }
+function viewTrips() {
+  const p = period();
+  if (!p) return state.trips;
+  const lo = p.from || '0000-00-00', hi = p.to || '9999-99-99';
+  return state.trips.map(t => {
+    const ds = (t.dates || []).filter(d => d >= lo && d <= hi);
+    const und = Math.max(0, (t.count || 1) - (t.dates ? t.dates.length : 0));
+    const c = ds.length + (p.undated ? und : 0);
+    return c ? Object.assign({}, t, { count: c, dates: ds }) : null;
+  }).filter(Boolean);
+}
+function segments(list) {
   const m = new Map();
-  state.trips.forEach(t => {
+  (list || state.trips).forEach(t => {
     for (let i = 0; i < t.stops.length - 1; i++) {
       const a = t.stops[i], b = t.stops[i + 1];
       if (a === b) continue;
@@ -548,9 +578,9 @@ function routeOf(seg) {
   if (!same(r.from, [A.lat, A.lon]) || !same(r.to, [B.lat, B.lon])) return null;
   return r;
 }
-function usage() {
+function usage(list) {
   const u = new Map();
-  state.trips.forEach(t => new Set(t.stops).forEach(k => u.set(k, (u.get(k) || 0) + (t.count || 1))));
+  (list || state.trips).forEach(t => new Set(t.stops).forEach(k => u.set(k, (u.get(k) || 0) + (t.count || 1))));
   return u;
 }
 const pname = k => (state.places[k] && state.places[k].name) || k;
@@ -1297,7 +1327,8 @@ function drawAll() {
   if (!map) return;
   layer.clearLayers();
   markerLayer.clearLayers();
-  const segs = [...segments().values()];
+  const vt = viewTrips();
+  const segs = [...segments(vt).values()];
   const items = [];
   segs.forEach(s => {
     if (!state.show[s.mode]) return;
@@ -1347,7 +1378,7 @@ function drawAll() {
   pieces.forEach(pc => hook(L.polyline(pc.ll, { color: pc.col, weight: Math.max(10, pc.w * 2.2), opacity: .1 }), pc));
   pieces.forEach(pc => L.polyline(pc.ll, { color: '#fff', weight: pc.w + Math.min(3, 1 + pc.w * .4), opacity: .9, interactive: false, dashArray: pc.dash }).addTo(layer));
   pieces.forEach(pc => hook(L.polyline(pc.ll, { color: pc.col, weight: pc.w, opacity: 1, dashArray: pc.dash }), pc));
-  const use = usage();
+  const use = usage(vt);
   use.forEach((n, k) => {
     const P = state.places[k];
     if (!hasPos(P)) return;
@@ -1367,12 +1398,12 @@ function drawAll() {
 }
 
 function renderStats() {
-  const all = [...segments().values()], segs = all.filter(s => ROUTED(s.mode));
+  const vt = viewTrips();
+  const all = [...segments(vt).values()], segs = all.filter(s => ROUTED(s.mode));
   const done = segs.filter(s => { const r = routeOf(s); return r && r.pts; }).length;
-  const trips = state.trips.reduce((a, t) => a + (t.count || 1), 0);
-  $('stats').textContent = state.trips.length
-    ? trips + (trips === 1 ? ' Fahrt · ' : ' Fahrten · ') + usage().size + ' Orte · ' + segs.length + (segs.length === 1 ? ' Strecke, ' : ' Strecken, ') + done + ' mit echtem Verlauf'
-    : 'Noch keine Fahrten';
+  const trips = vt.reduce((a, t) => a + (t.count || 1), 0);
+  $('stats').textContent = !state.trips.length ? 'Noch keine Fahrten' : period() && !vt.length ? 'Keine Fahrten im gewählten Zeitraum'
+    : trips + (trips === 1 ? ' Fahrt · ' : ' Fahrten · ') + usage(vt).size + ' Orte · ' + segs.length + (segs.length === 1 ? ' Strecke, ' : ' Strecken, ') + done + ' mit echtem Verlauf';
   const chips = $('chips');
   chips.textContent = '';
   const per = { zug: 0, ubahn: 0, tram: 0, bus: 0, fuss: 0 };
@@ -1396,7 +1427,7 @@ function fitPoints(pts) {
 }
 function fitAll() {
   const pts = [];
-  usage().forEach((n, k) => { const P = state.places[k]; if (hasPos(P)) pts.push([P.lat, P.lon]); });
+  usage(viewTrips()).forEach((n, k) => { const P = state.places[k]; if (hasPos(P)) pts.push([P.lat, P.lon]); });
   fitPoints(pts);
 }
 
@@ -2197,7 +2228,50 @@ function renderPlaces() {
   });
   if (!use.size) ul.appendChild(el('li', 'empty', 'Noch keine Orte.'));
 }
-function renderAll() { renderTrips(); renderPlaces(); renderIssues(); drawAll(); renderQueue(); if (!$('tab-stats').hidden) renderStats2(); }
+// ---- Zeitraum-Auswahl ----
+function renderPeriod() {
+  const sel = $('perSel'), p = state.ui && state.ui.period;
+  const years = [...new Set(state.trips.flatMap(t => (t.dates || []).map(d => d.slice(0, 4))))].sort().reverse();
+  sel.textContent = '';
+  const opt = (v, l) => { const o = el('option', null, l); o.value = v; sel.appendChild(o); };
+  opt('all', 'Alle Fahrten');
+  years.forEach(y => opt('y' + y, y));
+  opt('custom', 'Eigener Zeitraum …');
+  let v = 'all';
+  if (p && p.mode === 'custom') v = 'custom';
+  else if (p && p.from && /^\d{4}-01-01$/.test(p.from) && p.to === p.from.slice(0, 4) + '-12-31' && years.includes(p.from.slice(0, 4))) v = 'y' + p.from.slice(0, 4);
+  else if (p && (p.from || p.to)) v = 'custom';
+  sel.value = v;
+  sel.classList.toggle('on', v !== 'all');
+  $('perCustom').hidden = v !== 'custom';
+  $('perFrom').value = (p && p.from) || '';
+  $('perTo').value = (p && p.to) || '';
+  const und = state.trips.reduce((a, t) => a + Math.max(0, (t.count || 1) - (t.dates ? t.dates.length : 0)), 0);
+  $('perUndN').textContent = und;
+  $('perUndWrap').hidden = v === 'all' || !und;
+  $('perUnd').checked = !!(p && p.undated);
+}
+function setPeriod(pp) {
+  state.ui = Object.assign({}, state.ui, { period: pp });
+  save(); renderPeriod(); drawAll(); fitAll();
+  if (!$('tab-stats').hidden) renderStats2();
+}
+$('perSel').onchange = () => {
+  const v = $('perSel').value, old = (state.ui && state.ui.period) || {};
+  if (v === 'all') setPeriod(null);
+  else if (v === 'custom') {
+    const y = String(new Date().getFullYear());
+    setPeriod({ mode: 'custom', from: old.from || y + '-01-01', to: old.to || y + '-12-31', undated: !!old.undated });
+  } else setPeriod({ from: v.slice(1) + '-01-01', to: v.slice(1) + '-12-31', undated: !!old.undated });
+};
+['perFrom', 'perTo'].forEach(id => { $(id).onchange = () => {
+  let f = $('perFrom').value, t = $('perTo').value;
+  if (f && t && f > t) [f, t] = [t, f];
+  setPeriod({ mode: 'custom', from: f, to: t, undated: $('perUnd').checked });
+}; });
+$('perUnd').onchange = () => setPeriod(Object.assign({}, state.ui.period, { undated: $('perUnd').checked }));
+
+function renderAll() { renderPeriod(); renderTrips(); renderPlaces(); renderIssues(); drawAll(); renderQueue(); if (!$('tab-stats').hidden) renderStats2(); }
 
 // ================= Statistik =================
 // Länge jeder Strecke aus ihrem gespeicherten Verlauf (oder Luftlinie, solange keiner da ist), mal Anzahl Fahrten
@@ -2224,12 +2298,13 @@ function barRow(label, val, frac, color, title) {
   return r;
 }
 function renderStats2() {
-  const segs = segments(), lens = new Map();
+  const vt = viewTrips();
+  const segs = segments(vt), lens = new Map();
   segs.forEach((sg, k) => lens.set(k, segLength(sg)));
   let totalM = 0, approxM = 0, trips = 0;
   const perMode = {}, perYear = {};
   let undatedTrips = 0, undatedM = 0;
-  state.trips.forEach(t => {
+  vt.forEach(t => {
     let tripM = 0, tripApprox = false;
     for (let i = 0; i < t.stops.length - 1; i++) {
       const lg = t.legs[i];
@@ -2253,7 +2328,7 @@ function renderStats2() {
     undatedTrips += und; undatedM += tripM * und;
   });
   segs.forEach(sg => { if (perMode[sg.mode]) perMode[sg.mode].n += sg.count; });
-  const stops = usage();
+  const stops = usage(vt);
 
   // Kennzahlen
   const k = $('kpis');
@@ -2319,7 +2394,9 @@ function renderStats2() {
   if (undatedTrips) yb.appendChild(barRow('ohne Datum', fmtKm(undatedM) + ' · ' + undatedTrips + '×', undatedM / maxY, '#56636e'));
   if (!years.length) yb.insertBefore(el('p', 'hint', 'Trag bei deinen Fahrten ein Datum ein, dann siehst du hier deine Kilometer pro Jahr.'), yb.firstChild);
 
-  $('stNote').textContent = 'Kilometer werden entlang der berechneten Verläufe gemessen, Fußwege zählen mit.'
+  const pp = period();
+  $('stNote').textContent = (pp ? 'Zeitraum: ' + (pp.from ? fmtDate(pp.from) : 'Anfang') + ' bis ' + (pp.to ? fmtDate(pp.to) : 'heute')
+    + (pp.undated ? ', inklusive Fahrten ohne Datum' : ', Fahrten ohne Datum nicht mitgezählt') + '. ' : '') + 'Kilometer werden entlang der berechneten Verläufe gemessen, Fußwege zählen mit.'
     + (approxM > 0 ? ' ' + fmtKm(approxM) + ' davon sind vorerst Luftlinie, weil der Verlauf fehlt oder noch berechnet wird, und daher eher zu kurz.' : '');
 }
 $('stSegSort').onchange = () => renderStats2();
@@ -2347,7 +2424,8 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 function exportData() {
-  const segs = [...segments().values()];
+  const vt = viewTrips();
+  const segs = [...segments(vt).values()];
   let max = 1;
   segs.forEach(sg => { if (ROUTED(sg.mode)) max = Math.max(max, sg.count); });
   const light = $('expLight').checked;
@@ -2368,7 +2446,7 @@ function exportData() {
     });
   });
   const pts = [];
-  if ($('expPlaces').checked) usage().forEach((n, k) => {
+  if ($('expPlaces').checked) usage(vt).forEach((n, k) => {
     const P = state.places[k];
     if (hasPos(P)) pts.push({ name: P.name, stop: P.stop || '', count: n, lat: P.lat, lon: P.lon });
   });

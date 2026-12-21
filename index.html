@@ -321,6 +321,8 @@
           <button type="button" id="recalcRail" class="small">Züge</button>
         </div>
         <div id="recalcMsg" class="msg"></div>
+        <p class="hint">Geladene Gleisdaten werden im Browser gespeichert, damit weitere Strecken im selben Gebiet ohne Server auskommen. <span id="tileInfo"></span></p>
+        <div><button type="button" id="tileClear" class="small">Gespeicherte Gleisdaten löschen</button></div>
       </div>
       <div class="card">
         <h2>Darstellung</h2>
@@ -761,23 +763,48 @@ function routeThrough(g, pts, snapEnds, snapVia, tol) {
   return { pts: simplify(out, tol || 5) };
 }
 
-// ---- Zwischenspeicher für geladene Gleisdaten (nur solange die Seite offen ist) ----
-// Wird eine Strecke kurz hintereinander nochmal berechnet (z. B. Klagenfurt–Wien Meidling, dann Klagenfurt–Wien Hbf),
-// sind die Gleise meist schon da und es braucht keine neue Serveranfrage.
-const NET_CACHE = [];
-const NET_PAD = 4000;   // etwas mehr laden als nötig, damit leicht verschobene Strecken auch hineinpassen
-function distToChain(p, chain) {
-  const kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110540;
-  let best = Infinity;
-  for (let i = 0; i < chain.length - 1; i++) {
-    const ax = (chain[i].lon - p.lon) * kx, ay = (chain[i].lat - p.lat) * ky;
-    const bx = (chain[i + 1].lon - p.lon) * kx, by = (chain[i + 1].lat - p.lat) * ky;
-    const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
-    const t = L2 ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / L2)) : 0;
-    best = Math.min(best, Math.hypot(ax + t * vx, ay + t * vy));
-  }
-  if (chain.length === 1) best = hav(p.lat, p.lon, chain[0].lat, chain[0].lon);
-  return best;
+// ---- Gleisdaten in Kacheln ----
+// Statt eines riesigen Streifens (bei langen Strecken bis 90 km breit, oft zu groß für den Server) werden die Gleise
+// in kleinen Kacheln von ca. 22 × 23 km geladen. Jede Kachel ist eine kleine, schnelle Anfrage. Geladene Kacheln werden
+// im Browser dauerhaft gespeichert und von allen Strecken gemeinsam genutzt. Scheitert eine Anfrage, sind die schon
+// geladenen Kacheln nicht verloren, und der nächste Versuch macht dort weiter.
+const TILE_LAT = 0.2, TILE_LON = 0.3;
+const TILE_MEM = new Map();
+let TILE_LOADED = 0, tileProgress = null;
+let idbP = null;
+function idb() {
+  if (!idbP) idbP = new Promise(res => {
+    try {
+      const rq = indexedDB.open('reisekarte-tiles', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('tiles');
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+  return idbP;
+}
+async function idbGet(k) {
+  const db = await idb();
+  if (!db) return undefined;
+  return new Promise(res => {
+    try { const r = db.transaction('tiles').objectStore('tiles').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); }
+    catch (e) { res(undefined); }
+  });
+}
+async function idbPut(k, v) {
+  const db = await idb();
+  if (!db) return;
+  try { db.transaction('tiles', 'readwrite').objectStore('tiles').put(v, k); } catch (e) {}
+}
+async function idbClear() {
+  const db = await idb();
+  if (!db) return;
+  await new Promise(res => { try { const t = db.transaction('tiles', 'readwrite'); t.objectStore('tiles').clear(); t.oncomplete = res; t.onerror = res; } catch (e) { res(); } });
+}
+async function idbCount() {
+  const db = await idb();
+  if (!db) return null;
+  return new Promise(res => { try { const r = db.transaction('tiles').objectStore('tiles').count(); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } });
 }
 function densify(pts, stepM) {
   const out = [pts[0]];
@@ -787,28 +814,52 @@ function densify(pts, stepM) {
   }
   return out;
 }
-async function netElements(filter, pts, radius) {
-  const need = densify(pts, 2000);
-  const hit = NET_CACHE.find(c => c.filter === filter && need.every(p => distToChain(p, c.chain) + radius <= c.radius));
-  if (hit) return hit.els;
-  const r = radius + NET_PAD;
-  const els = await overpass('[out:json][timeout:80];' + filter + around(pts, r) + ';out geom;');
-  NET_CACHE.unshift({ filter, chain: pts.map(p => ({ lat: +p.lat, lon: +p.lon })), radius: r, els });
-  if (NET_CACHE.length > 6) NET_CACHE.pop();
-  return els;
+// alle Kacheln, die näher als radius an der Linie durch pts liegen
+function tilesFor(pts, radius) {
+  const set = new Set();
+  densify(pts.map(p => ({ lat: +p.lat, lon: +p.lon })), 4000).forEach(p => {
+    const dLat = radius / 110540, dLon = radius / (111320 * Math.cos(p.lat * Math.PI / 180));
+    for (let y = Math.floor((p.lat - dLat) / TILE_LAT); y <= Math.floor((p.lat + dLat) / TILE_LAT); y++)
+      for (let x = Math.floor((p.lon - dLon) / TILE_LON); x <= Math.floor((p.lon + dLon) / TILE_LON); x++) set.add(y + ',' + x);
+  });
+  return [...set];
+}
+async function loadTiles(filter, tiles) {
+  const out = new Map();
+  let done = 0;
+  for (const t of tiles) {
+    const key = filter + '|' + t;
+    let els = TILE_MEM.get(key);
+    if (!els) { els = await idbGet(key); if (els) TILE_MEM.set(key, els); }
+    if (!els) {
+      if (tileProgress) tileProgress(done, tiles.length);
+      const [y, x] = t.split(',').map(Number);
+      const bbox = (y * TILE_LAT).toFixed(4) + ',' + (x * TILE_LON).toFixed(4) + ',' + ((y + 1) * TILE_LAT).toFixed(4) + ',' + ((x + 1) * TILE_LON).toFixed(4);
+      const raw = await overpass('[out:json][timeout:40];' + filter + '(' + bbox + ');out skel geom;');
+      els = raw.filter(w => w.type === 'way' && w.geometry).map(w => ({ type: 'way', id: w.id, geometry: w.geometry.map(p => p && { lat: p.lat, lon: p.lon }) }));
+      TILE_MEM.set(key, els);
+      idbPut(key, els);
+      TILE_LOADED++;
+      await sleep(250);
+    }
+    els.forEach(w => out.set(w.id, w));   // Wege über Kachelgrenzen nur einmal
+    done++;
+  }
+  if (tileProgress) tileProgress(done, tiles.length);
+  return [...out.values()];
 }
 
-// narrow: zuerst nur einen schmalen Streifen laden (bei „Über Punkte führen“: deine Punkte geben den Weg vor),
-// erst wenn darin kein Weg liegt, breiter suchen. Kleine Anfragen sind viel schneller und überlasten die Server nicht.
+// Zuerst ein schmaler Streifen, erst wenn darin kein Weg liegt, breiter. Bereits geladene Kacheln kosten dabei nichts.
 async function graphRoute(pts, kind, narrow) {
   const km = chainLen(pts) / 1000;
   const city = kind === 'tram' || kind === 'subway';
   const full = city ? Math.min(10000, Math.max(2000, km * 300)) : Math.min(90000, Math.max(25000, km * 250));
   const filter = kind === 'tram' ? TRAM_FILTER : kind === 'subway' ? SUBWAY_FILTER : RAIL_FILTER;
-  const radii = narrow ? (city ? [1500, full] : [6000, 20000, full]).filter((r, i, a) => r < full || i === a.length - 1) : [full];
+  const steps = city ? [1500, full] : (narrow ? [8000, 25000, full] : [15000, 40000, full]);
+  const radii = steps.filter((r, i, a) => r < full || i === a.length - 1).map(r => Math.min(r, full));
   let res = { fail: 'nopath' };
   for (const radius of radii) {
-    const els = await netElements(filter, pts, Math.min(radius, full));
+    const els = await loadTiles(filter, tilesFor(pts, radius));
     res = routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000, city ? 4 : 15);
     if (res.pts) return res;
   }
@@ -1477,9 +1528,11 @@ async function finishVia(attempt) {
   const mine = edit, seg = edit.seg, vias = orient(seg, edit.pts);
   clearTimeout(mine.retry);
   VIA_BUSY = true;
-  banner('Berechne den Verlauf über deine Punkte …' + (attempt > 1 ? ' (Versuch ' + attempt + ')' : ''), [['Abbrechen', endEdit]]);
+  const head = 'Berechne den Verlauf über deine Punkte' + (attempt > 1 ? ' (Versuch ' + attempt + ')' : '');
+  banner(head + ' …', [['Abbrechen', endEdit]]);
   try {
-    const r = await computeRoute(seg, vias);
+    tileProgress = (d, t) => { if (edit === mine) banner(head + ' · Gleisdaten ' + d + ' von ' + t + ' …', [['Abbrechen', endEdit]]); };
+    const r = await computeRoute(seg, vias).finally(() => { tileProgress = null; });
     if (edit !== mine) return;
     if (!r.pts) { viaBanner('Über diese Punkte wurde kein Weg gefunden. Setz sie näher an die Strecke.'); return; }
     r.edited = true;
@@ -1712,10 +1765,14 @@ async function runQueue() {
       if (!job) break;
       const left = pendingSegs().length;
       Q.cur = job.key;
-      setQ('Berechne ' + pname(job.k1) + ' – ' + pname(job.k2) + ' (' + MODE_SHORT[job.mode] + (job.line ? ' ' + job.line : '') + '), noch ' + left + ' …');
+      const label = 'Berechne ' + pname(job.k1) + ' – ' + pname(job.k2) + ' (' + MODE_SHORT[job.mode] + (job.line ? ' ' + job.line : '') + '), noch ' + left;
+      setQ(label + ' …');
       while (VIA_BUSY && !Q.cancel) { setQ('Pausiert, während du eine Strecke über Punkte berechnen lässt …'); await sleep(1000); }
       if (Q.cancel) break;
+      Q.tilesAtStart = TILE_LOADED;
+      tileProgress = (d, t) => setQ(label + ' · Gleisdaten ' + d + ' von ' + t + ' …');
       const r = await computeRoute(job);
+      tileProgress = null;
       delete Q.fails[job.key];
       state.routes[job.key] = r;
       if (Q.prio === job.key) Q.prio = null;
@@ -1726,8 +1783,11 @@ async function runQueue() {
     }
   } catch (e) {
     // Scheitert dieselbe Strecke dreimal hintereinander, wird sie vorerst übersprungen, damit der Rest weiterläuft
+    tileProgress = null;
     const k = Q.cur;
-    Q.fails[k] = (Q.fails[k] || 0) + 1;
+    // Wurden dabei neue Gleisdaten geladen, war der Versuch nicht umsonst und zählt nicht als Fehlschlag
+    if (!(Q.tilesAtStart != null && TILE_LOADED > Q.tilesAtStart)) Q.fails[k] = (Q.fails[k] || 0) + 1;
+    Q.tilesAtStart = null;
     if (Q.fails[k] >= 3) Q.skip.add(k);
     Q.err = 'Datenserver gerade überlastet oder nicht erreichbar. Fertiges bleibt gespeichert.';
   }
@@ -2256,6 +2316,7 @@ function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
   ['trips', 'places', 'stats', 'data'].forEach(n => { $('tab-' + n).hidden = n !== name; });
   if (name === 'stats') renderStats2();
+  if (name === 'data') renderTileInfo();
   try { localStorage.setItem('reisekarte-tab', name); } catch (e) {}
 }
 document.querySelectorAll('.tab').forEach(t => { t.onclick = () => showTab(t.dataset.tab); });
@@ -2438,6 +2499,13 @@ function recalcButton(id, modes, label) {
     save(); renderAll(); runQueue();
   };
 }
+async function renderTileInfo() { const n = await idbCount(); $('tileInfo').textContent = n == null ? '' : 'Gespeichert: ' + n + ' Kacheln.'; }
+$('tileClear').onclick = async () => {
+  const b = $('tileClear');
+  if (!b.dataset.armed) { b.dataset.armed = '1'; b.classList.add('danger'); b.textContent = 'Wirklich löschen?'; setTimeout(() => { delete b.dataset.armed; b.classList.remove('danger'); b.textContent = 'Gespeicherte Gleisdaten löschen'; }, 4000); return; }
+  delete b.dataset.armed; b.classList.remove('danger'); b.textContent = 'Gespeicherte Gleisdaten löschen';
+  TILE_MEM.clear(); await idbClear(); renderTileInfo();
+};
 recalcButton('recalcCity', ['bus', 'tram', 'ubahn'], 'Strecken mit Bus, Bim oder U-Bahn');
 recalcButton('recalcRail', ['zug'], 'Zugstrecken');
 $('colorsReset').onclick = () => { state.colors = {}; state.width = {}; save(); renderColors(); renderWidths(); drawAll(); renderTrips(); };

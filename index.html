@@ -78,6 +78,8 @@
   .leg input { flex: 1 1 0; width: 0; min-width: 0; }
   .count-in { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   .count-in input { width: 70px; }
+  #tripReturnWrap { margin-left: auto; }
+  #tripReturnWrap[hidden] { display: none; }
   .dates { display: flex; flex-direction: column; gap: 6px; }
   .datechips { display: flex; flex-wrap: wrap; gap: 4px; }
   .datechips:empty { display: none; }
@@ -252,6 +254,7 @@
         </div>
         <div class="row between">
           <label class="count-in" for="tripCount">Wie oft <input type="number" id="tripCount" min="1" value="1"></label>
+          <label class="chk" id="tripReturnWrap"><input type="checkbox" id="tripReturn"> mit Rückfahrt</label>
           <button type="submit" class="primary" id="tripSave">Fahrt speichern</button>
         </div>
         <div id="formMsg" class="msg"></div>
@@ -1999,6 +2002,8 @@ function renderForm() {
   $('formTitle').textContent = form.editId ? 'Fahrt bearbeiten' : 'Neue Fahrt';
   $('tripSave').textContent = form.editId ? 'Änderungen speichern' : 'Fahrt speichern';
   $('formCancel').hidden = !form.editId;
+  $('tripReturnWrap').hidden = !!form.editId;
+  $('tripReturn').checked = false;
 }
 $('addStop').onclick = () => {
   const lastLeg = form.legs[form.legs.length - 1] || { mode: 'zug', line: '' };
@@ -2071,12 +2076,37 @@ $('tripForm').addEventListener('submit', e => {
     state.trips = state.trips.filter(t => t.id !== trip.id);
     merged = 'Diese Fahrt gab es schon, sie zählt jetzt ' + twin.count + '×.';
   }
+  let ret = '';
+  if (!wasEdit && $('tripReturn').checked) {
+    const back = addTrip(reverseTrip(twin || trip, trip));
+    ret = back.merged ? ' Rückfahrt dazugezählt, sie zählt jetzt ' + back.trip.count + '×.' : ' Rückfahrt ebenfalls gespeichert.';
+  }
   const lastMode = [...trip.legs].reverse().find(l => l.mode !== 'fuss');
   form = newForm(lastMode ? lastMode.mode : 'zug');
   save(); renderForm(); renderAll(); runQueue();
-  formMsg(merged || (wasEdit ? 'Änderungen gespeichert.' : 'Fahrt gespeichert.'));
+  formMsg((merged || (wasEdit ? 'Änderungen gespeichert.' : 'Fahrt gespeichert.')) + ret);
   fitTrip(trip);
 });
+
+// ---- Rückfahrt: Halte und Abschnitte in umgekehrter Reihenfolge, gleiche Linien, gleiche Tage ----
+// src: die Fahrt, deren Halte gedreht werden; amount: liefert Anzahl und Daten (beim Formular die neu eingegebene)
+function reverseTrip(src, amount) {
+  amount = amount || src;
+  const r = { id: uid(), stops: src.stops.slice().reverse(), legs: src.legs.slice().reverse().map(l => Object.assign({}, l)), count: amount.count || 1 };
+  if (amount.dates && amount.dates.length) r.dates = amount.dates.slice();
+  return r;
+}
+// Fahrt hinzufügen; gibt es sie schon, werden Anzahl und Daten dazugezählt
+function addTrip(trip) {
+  const twin = state.trips.find(t => tripSig(t) === tripSig(trip));
+  if (twin) {
+    twin.count = (twin.count || 1) + (trip.count || 1);
+    if (trip.dates) twin.dates = sortDates((twin.dates || []).concat(trip.dates));
+    return { trip: twin, merged: true };
+  }
+  state.trips.push(trip);
+  return { trip, merged: false };
+}
 
 function editTrip(t) {
   form = {

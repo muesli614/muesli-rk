@@ -869,7 +869,8 @@ async function graphRoute(pts, kind, narrow) {
 // Linien suchen, die beim Start und beim Ziel vorbeikommen (mit Nummer nur diese Linie, ohne Nummer jede).
 // Jede gefundene Linie wird einzeln durchgerechnet, genommen wird die mit dem kürzesten Weg.
 const STOP_KINDS = /haltestelle|bahnhof|station|busbahnhof/i;
-function nearFor(P) { return P && P.src === 'auswahl' && STOP_KINDS.test(P.kind || '') ? 400 : 1500; }
+// Ist der Ort eine genaue Haltestelle (aus den Vorschlägen oder unter „Orte“ gewählt), gilt der enge Umkreis
+function nearFor(P) { return P && ((P.src === 'auswahl' && STOP_KINDS.test(P.kind || '')) || P.stop) ? 400 : 1500; }
 // Haltestellen einer Linie (Mitglieder mit Rolle stop/platform), Wege als Mittelpunkt
 function stopMembers(rel) {
   const out = [];
@@ -902,20 +903,25 @@ async function lineRoute(pts, kind, ref, rA, rB) {
   let best = null;
   rels.forEach(rel => {
     const stops = stopMembers(rel);
-    let a = A, b = B, verified = false, snapA = qA, snapB = qB;
+    let a = A, b = B, verified = false, snapA = qA, snapB = qB, gap = Infinity;
     if (stops.length) {
       const sa = nearestStop(stops, A), sb = nearestStop(stops, B);
       if (sa.d > rA || sb.d > rB) return;          // Linie hält nicht an beiden Orten
       a = sa.p; b = sb.p; verified = true; snapA = snapB = 300;
+      gap = Math.max(sa.d, sb.d);
     }
     const P = [a, ...pts.slice(1, -1), b];
     const res = routeThrough(buildGraph(linesFrom([rel])), P, Math.max(snapA, snapB), 1500, 4);
     if (!res.pts) return;
     let len = 0;
     for (let i = 1; i < res.pts.length; i++) len += hav(res.pts[i - 1][0], res.pts[i - 1][1], res.pts[i][0], res.pts[i][1]);
-    const cand = { pts: res.pts, len, verified, ref: rel.tags && rel.tags.ref ? String(rel.tags.ref) : '' };
-    // Linien mit nachgewiesenen Haltestellen gehen vor, danach die kürzere
-    if (!best || (cand.verified && !best.verified) || (cand.verified === best.verified && len < best.len)) best = cand;
+    const cand = { pts: res.pts, len, verified, gap, ref: rel.tags && rel.tags.ref ? String(rel.tags.ref) : '' };
+    // Reihenfolge: Linien mit nachgewiesenen Haltestellen; dann die, deren Haltestellen am nächsten an deinen liegen
+    // (in 75-m-Stufen, damit Bahnsteige auf beiden Straßenseiten gleich zählen); erst dann die kürzere.
+    // Früher gewann einfach die kürzere, und das war oft eine Linie, die schon eine Haltestelle vorher abbiegt.
+    const better = (x, y) => x.verified !== y.verified ? x.verified
+      : Math.round(x.gap / 75) !== Math.round(y.gap / 75) ? x.gap < y.gap : x.len < y.len;
+    if (!best || better(cand, best)) best = cand;
   });
   return best ? { pts: best.pts, ref: best.ref, verified: best.verified } : { fail: 'line' };
 }
@@ -2048,6 +2054,14 @@ function segProblem(seg) {
   if (seg.mode !== 'zug' && (r.src === 'strasse' || r.src === 'bimgleis' || r.src === 'ubahngleis'))
     return seg.line ? 'Linie ' + seg.line + ' hält nicht an beiden Halten' : 'Keine Linie gefunden, die an beiden Halten hält';
   if (r.note && /bitte prüfen/.test(r.note)) return 'Haltestellen der Linie in OpenStreetMap nicht eingetragen';
+  // Endet der Verlauf ein gutes Stück vor einem Halt (gerade Linie am Ende), war es vermutlich die falsche Linie
+  if (seg.mode !== 'zug' && r.src === 'linie' && r.pts && r.pts.length) {
+    const A = state.places[seg.k1], B = state.places[seg.k2], f = r.pts[0], l = r.pts[r.pts.length - 1];
+    const gA = Math.min(hav(A.lat, A.lon, f[0], f[1]), hav(A.lat, A.lon, l[0], l[1]));
+    const gB = Math.min(hav(B.lat, B.lon, f[0], f[1]), hav(B.lat, B.lon, l[0], l[1]));
+    const g = Math.max(gA, gB);
+    if (g > 200) return 'Verlauf endet ca. ' + (Math.round(g / 50) * 50) + ' m vor ' + pname(gA > gB ? seg.k1 : seg.k2) + ', vermutlich falsche Linie';
+  }
   return null;
 }
 function tripProblems(t, segs) {

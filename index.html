@@ -1554,9 +1554,8 @@ function viaBanner(extra) {
   ]);
 }
 // Antwortet der Server nicht, wird alle 5 Sekunden automatisch neu versucht, bis es klappt oder du abbrichst
-// Wartezeit zwischen den Versuchen wächst: 5, 10, 20, 30, dann jede Minute. Lässt der Server
-// nach vielen schnellen Anfragen kurz niemanden mehr durch, hilft nur Warten; zu häufiges Fragen verlängert die Sperre.
-const VIA_RETRY_S = [5, 10, 20, 30, 60];
+// Wartezeit zwischen zwei Versuchen in Sekunden
+const VIA_RETRY_S = [1];
 let VIA_BUSY = false;   // solange du Punkte berechnen lässt, pausiert die Hintergrundberechnung
 async function finishVia(attempt) {
   attempt = typeof attempt === 'number' ? attempt : 1;
@@ -1733,8 +1732,8 @@ function onMapClick(e) {
 }
 
 // ================= Rechenschlange =================
-const RETRY_S = 30;        // so viele Sekunden nach einem Serverfehler wird automatisch neu versucht
-const RETRY_SKIPPED_S = 300; // übersprungene Strecken werden nach 5 Minuten nochmal versucht
+const RETRY_S = 1;          // so viele Sekunden nach einem Serverfehler wird automatisch neu versucht
+const RETRY_SKIPPED_S = 1;  // übersprungene Strecken (3× hintereinander gescheitert) kommen danach wieder dran
 const Q = { running: false, cancel: false, err: '', text: '', prio: null, done: '', gen: 0,
   retryAt: 0, retryTimer: null, cur: null, fails: {}, skip: new Set() };
 function pendingPlaces() {

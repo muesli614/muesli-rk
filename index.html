@@ -682,7 +682,41 @@ function buildGraph(lines) {
       prev = i;
     });
   });
+  bridgeGaps({ lat, lon, adj }, 30);
   return { lat, lon, adj };
+}
+// Lücken schließen: In Bahnhöfen sind Gleise oft nur über Weichenverbindungen verbunden, die als Nebengleis
+// eingetragen sind und darum nicht mitgeladen werden (z. B. Koralmbahn und Strecke nach Villach in Klagenfurt Hbf).
+// Ein Gleis, das blind endet, wird deshalb mit dem nächsten Gleis bis 30 m daneben verbunden (zählt dreifach,
+// damit die Suche solche Übergänge nur nimmt, wenn es nötig ist).
+function bridgeGaps(g, maxM) {
+  const n = g.lat.length;
+  if (!n) return 0;
+  const cLat = maxM / 110540, cLon = maxM / (111320 * Math.cos(g.lat[0] * Math.PI / 180));
+  const grid = new Map(), key = (a, b) => a + ',' + b;
+  for (let i = 0; i < n; i++) {
+    const k = key(Math.floor(g.lat[i] / cLat), Math.floor(g.lon[i] / cLon));
+    let a = grid.get(k);
+    if (!a) { a = []; grid.set(k, a); }
+    a.push(i);
+  }
+  let added = 0;
+  for (let i = 0; i < n; i++) {
+    if (g.adj[i].length !== 2) continue;            // nur blinde Enden (genau ein Nachbar)
+    const cy = Math.floor(g.lat[i] / cLat), cx = Math.floor(g.lon[i] / cLon);
+    let best = -1, bd = maxM;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const a = grid.get(key(cy + dy, cx + dx));
+      if (!a) continue;
+      for (const j of a) {
+        if (j === i || j === g.adj[i][0]) continue;
+        const d = hav(g.lat[i], g.lon[i], g.lat[j], g.lon[j]);
+        if (d < bd) { bd = d; best = j; }
+      }
+    }
+    if (best >= 0) { g.adj[i].push(best, bd * 3); g.adj[best].push(i, bd * 3); added++; }
+  }
+  return added;
 }
 
 function nearNodes(g, p, maxM, take) {
@@ -887,13 +921,21 @@ async function graphRoute(pts, kind, narrow) {
   const filter = kind === 'tram' ? TRAM_FILTER : kind === 'subway' ? SUBWAY_FILTER : RAIL_FILTER;
   const steps = city ? [1500, full] : (narrow ? [8000, 25000, full] : [15000, 40000, full]);
   const radii = steps.filter((r, i, a) => r < full || i === a.length - 1).map(r => Math.min(r, full));
-  let res = { fail: 'nopath' };
+  // Ein Weg im schmalen Streifen kann ein großer Umweg sein, weil die direkte Strecke knapp außerhalb liegt.
+  // Ist er deutlich länger als die Luftlinie (über 1,5×), wird breiter weitergesucht und der kürzere genommen.
+  const straight = chainLen(pts);
+  let best = null, res = { fail: 'nopath' };
   for (const radius of radii) {
     const els = await loadTiles(filter, tilesFor(pts, radius));
     res = routeThrough(buildGraph(linesFrom(els)), pts, city ? 800 : 2000, 2000, city ? 4 : 15);
-    if (res.pts) return res;
+    if (res.pts) {
+      let len = 0;
+      for (let i = 1; i < res.pts.length; i++) len += hav(res.pts[i - 1][0], res.pts[i - 1][1], res.pts[i][0], res.pts[i][1]);
+      if (!best || len < best.len) best = { res, len };
+      if (narrow || city || len <= straight * 1.5) return best.res;
+    }
   }
-  return res;
+  return best ? best.res : res;
 }
 
 // Linien suchen, die beim Start und beim Ziel vorbeikommen (mit Nummer nur diese Linie, ohne Nummer jede).

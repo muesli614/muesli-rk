@@ -26,6 +26,14 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
     font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   #app { display: grid; grid-template-columns: 400px 1fr; height: 100%; }
+  #app.folded { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+  #app.folded #panel { display: none; }
+  .headrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .fold { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; font-size: 13px; line-height: 1; color: var(--muted); }
+  .fold:hover { color: var(--fg); }
+  .unfold { position: absolute; z-index: 1000; left: max(10px, env(safe-area-inset-left, 0px)); top: max(10px, env(safe-area-inset-top, 0px));
+    background: var(--panel); color: var(--fg); box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+  .unfold[hidden] { display: none; }
   #panel { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .head { padding: 14px 16px 8px; }
   h1 { margin: 0; font-size: 21px; letter-spacing: .01em; }
@@ -110,6 +118,25 @@
   .sub-ac { grid-column: 1 / -1; display: flex; gap: 6px; }
   .sub-ac .ac { flex: 1; }
   .empty { color: var(--muted); margin: 0; }
+  .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .kpi { background: var(--raise); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .kpi span { color: var(--muted); font-size: 12px; }
+  .bars { display: flex; flex-direction: column; gap: 8px; }
+  .bar { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; font-size: 13px; }
+  .bar .lab { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar .val { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .bar .track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: #222e35; overflow: hidden; }
+  .bar .fill { height: 100%; border-radius: 3px; }
+  .toplist { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .toplist li { cursor: pointer; }
+  .toplist li:hover .tl-name { color: var(--accent); }
+  .toplist li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tl-row { display: flex; justify-content: space-between; gap: 8px; }
+  .tl-name { min-width: 0; overflow-wrap: anywhere; }
+  .tl-val { color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tl-sub { color: var(--muted); font-size: 12px; }
+  #stSegSort { padding: 3px 6px; font-size: 12.5px; }
   .warn { grid-column: 1 / -1; color: var(--accent); font-size: 12.5px; cursor: pointer; overflow-wrap: anywhere; }
   .warn:hover { text-decoration: underline; }
   .issues { display: flex; flex-direction: column; gap: 6px; }
@@ -166,6 +193,7 @@
 
   @media (max-width: 900px) {
     #app { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 52dvh) 1fr; }
+    #app.folded { grid-template-rows: 1fr; }
     #mapwrap { order: 1; }
     #panel { order: 2; border-right: 0; border-top: 1px solid var(--line); }
   }
@@ -175,13 +203,17 @@
 <div id="app">
   <aside id="panel">
     <header class="head">
-      <h1>Reisekarte</h1>
+      <div class="headrow">
+        <h1>Reisekarte</h1>
+        <button type="button" id="panelHide" class="fold" title="Seitenleiste einklappen" aria-label="Seitenleiste einklappen">◀&#xFE0E;</button>
+      </div>
       <div class="sub" id="stats">&nbsp;</div>
       <div class="chips" id="chips" aria-label="Verkehrsmittel ein- und ausblenden"></div>
     </header>
     <nav class="tabs" role="tablist">
       <button class="tab on" type="button" data-tab="trips" role="tab">Fahrten</button>
       <button class="tab" type="button" data-tab="places" role="tab">Orte</button>
+      <button class="tab" type="button" data-tab="stats" role="tab">Statistik</button>
       <button class="tab" type="button" data-tab="data" role="tab">Daten</button>
     </nav>
 
@@ -223,6 +255,34 @@
     <section class="pane" id="tab-places" hidden>
       <p class="hint">Alle Orte aus deinen Fahrten. Mit „Suchen“ legst du eine genaue Haltestelle fest, mit „Karte“ setzt du den Punkt per Klick. Die Punkte auf der Karte sind gesperrt. Zum Verschieben klickst du sie an und wählst „Verschieben“.</p>
       <ul id="places" class="list"></ul>
+    </section>
+
+    <section class="pane" id="tab-stats" hidden>
+      <div class="kpis" id="kpis"></div>
+      <div class="card">
+        <h2>Nach Verkehrsmittel</h2>
+        <div id="stModes" class="bars"></div>
+      </div>
+      <div class="card">
+        <div class="row between">
+          <h2>Strecken</h2>
+          <select id="stSegSort" aria-label="Strecken sortieren">
+            <option value="km">nach Kilometern</option>
+            <option value="count">nach Anzahl Fahrten</option>
+          </select>
+        </div>
+        <ol id="stSegs" class="toplist"></ol>
+        <button type="button" id="stSegMore" class="link" hidden></button>
+      </div>
+      <div class="card">
+        <h2>Haltestellen</h2>
+        <ol id="stStops" class="toplist"></ol>
+      </div>
+      <div class="card">
+        <h2>Nach Jahr</h2>
+        <div id="stYears" class="bars"></div>
+      </div>
+      <p class="hint" id="stNote"></p>
     </section>
 
     <section class="pane" id="tab-data" hidden>
@@ -313,6 +373,7 @@
   </aside>
 
   <div id="mapwrap">
+    <button type="button" id="panelShow" class="fold unfold" title="Seitenleiste ausklappen" aria-label="Seitenleiste ausklappen" hidden>▶&#xFE0E;</button>
     <div id="map"></div>
     <div id="banner" hidden></div>
   </div>
@@ -1646,6 +1707,7 @@ async function runQueue() {
       if (Q.prio === job.key) Q.prio = null;
       if (r.pts) routed++; else failed++;
       save(); drawAll(); renderTrips(); renderIssues();
+      if (!$('tab-stats').hidden) renderStats2();
       await sleep(1200);
     }
   } catch (e) {
@@ -2047,12 +2109,139 @@ function renderPlaces() {
   });
   if (!use.size) ul.appendChild(el('li', 'empty', 'Noch keine Orte.'));
 }
-function renderAll() { renderTrips(); renderPlaces(); renderIssues(); drawAll(); renderQueue(); }
+function renderAll() { renderTrips(); renderPlaces(); renderIssues(); drawAll(); renderQueue(); if (!$('tab-stats').hidden) renderStats2(); }
+
+// ================= Statistik =================
+// Länge jeder Strecke aus ihrem gespeicherten Verlauf (oder Luftlinie, solange keiner da ist), mal Anzahl Fahrten
+function segLength(sg) {
+  const A = state.places[sg.k1], B = state.places[sg.k2];
+  if (!hasPos(A) || !hasPos(B)) return { m: 0, exact: false, missing: true };
+  const r = ROUTED(sg.mode) ? routeOf(sg) : null;
+  const ll = [[A.lat, A.lon], ...((r && r.pts) || []), [B.lat, B.lon]];
+  let m = 0;
+  for (let i = 1; i < ll.length; i++) m += hav(ll[i - 1][0], ll[i - 1][1], ll[i][0], ll[i][1]);
+  return { m, exact: !ROUTED(sg.mode) || !!(r && r.pts) };
+}
+const fmtKm = m => { const km = m / 1000; return (km >= 100 ? Math.round(km).toLocaleString('de-AT') : km.toLocaleString('de-AT', { maximumFractionDigits: 1 })) + ' km'; };
+let stSegLimit = 10;
+function barRow(label, val, frac, color, title) {
+  const r = el('div', 'bar');
+  const lab = el('span', 'lab', label);
+  if (title) lab.title = title;
+  const tr = el('div', 'track'), fi = el('div', 'fill');
+  fi.style.width = Math.max(1.5, frac * 100) + '%';
+  fi.style.background = color;
+  tr.appendChild(fi);
+  r.append(lab, el('span', 'val', val), tr);
+  return r;
+}
+function renderStats2() {
+  const segs = segments(), lens = new Map();
+  segs.forEach((sg, k) => lens.set(k, segLength(sg)));
+  let totalM = 0, approxM = 0, trips = 0;
+  const perMode = {}, perYear = {};
+  let undatedTrips = 0, undatedM = 0;
+  state.trips.forEach(t => {
+    let tripM = 0, tripApprox = false;
+    for (let i = 0; i < t.stops.length - 1; i++) {
+      const lg = t.legs[i];
+      if (!lg || t.stops[i] === t.stops[i + 1]) continue;
+      const key = segOf(lg.mode || 'zug', lg.line, t.stops[i], t.stops[i + 1]).key, L0 = lens.get(key);
+      if (!L0) continue;
+      tripM += L0.m;
+      if (!L0.exact) tripApprox = true;
+      const pm = perMode[lg.mode || 'zug'] = perMode[lg.mode || 'zug'] || { m: 0, n: 0 };
+      pm.m += L0.m * (t.count || 1);
+    }
+    const c = t.count || 1;
+    trips += c;
+    totalM += tripM * c;
+    if (tripApprox) approxM += tripM * c;
+    (t.dates || []).forEach(d => {
+      const y = d.slice(0, 4), py = perYear[y] = perYear[y] || { m: 0, n: 0 };
+      py.m += tripM; py.n++;
+    });
+    const und = Math.max(0, c - (t.dates ? t.dates.length : 0));
+    undatedTrips += und; undatedM += tripM * und;
+  });
+  segs.forEach(sg => { if (perMode[sg.mode]) perMode[sg.mode].n += sg.count; });
+  const stops = usage();
+
+  // Kennzahlen
+  const k = $('kpis');
+  k.textContent = '';
+  const kpi = (v, l) => { const d = el('div', 'kpi'); d.append(el('b', null, v), el('span', null, l)); k.appendChild(d); };
+  kpi(fmtKm(totalM), 'insgesamt gefahren');
+  kpi(trips.toLocaleString('de-AT'), trips === 1 ? 'Fahrt' : 'Fahrten');
+  kpi(stops.size.toLocaleString('de-AT'), 'verschiedene Orte');
+  kpi(trips ? fmtKm(totalM / trips) : '–', 'pro Fahrt im Schnitt');
+
+  // Verkehrsmittel
+  const box = $('stModes');
+  box.textContent = '';
+  const modes = Object.keys(MODES).filter(m => perMode[m] && perMode[m].m > 0).sort((a, b) => perMode[b].m - perMode[a].m);
+  const maxM = Math.max(1, ...modes.map(m => perMode[m].m));
+  modes.forEach(m => {
+    const pm = perMode[m];
+    box.appendChild(barRow(MODES[m], fmtKm(pm.m) + ' · ' + Math.round(pm.m / Math.max(1, totalM) * 100) + ' %', pm.m / maxM, colorOf(m)));
+  });
+  if (!modes.length) box.appendChild(el('p', 'empty', 'Noch keine Strecken.'));
+
+  // Strecken
+  const ol = $('stSegs');
+  ol.textContent = '';
+  const byKm = $('stSegSort').value === 'km';
+  const list = [...segs.values()].filter(sg => ROUTED(sg.mode)).map(sg => ({ sg, L: lens.get(sg.key) }))
+    .map(o => Object.assign(o, { tot: o.L.m * o.sg.count }))
+    .sort((a, b) => byKm ? b.tot - a.tot : b.sg.count - a.sg.count || b.tot - a.tot);
+  list.slice(0, stSegLimit).forEach(o => {
+    const li = el('li');
+    const row = el('div', 'tl-row');
+    row.append(el('span', 'tl-name', pname(o.sg.k1) + ' – ' + pname(o.sg.k2)),
+      el('span', 'tl-val', byKm ? fmtKm(o.tot) : o.sg.count + '×'));
+    const ops = Object.keys(o.sg.ops || {}).filter(x => x);
+    const what = o.sg.mode === 'zug' ? (ops.length ? ops.map(x => OPS[x]).join(', ') : 'Zug') : MODE_SHORT[o.sg.mode] + (o.sg.line ? ' ' + o.sg.line : '');
+    li.append(row, el('div', 'tl-sub', what + ' · ' + (byKm ? o.sg.count + '× ' : '') + 'je ' + fmtKm(o.L.m) + (o.L.exact ? '' : ' (Luftlinie)')));
+    li.onclick = () => showSeg(o.sg);
+    ol.appendChild(li);
+  });
+  const more = $('stSegMore');
+  more.hidden = list.length <= 10;
+  more.textContent = stSegLimit < list.length ? 'Alle ' + list.length + ' Strecken zeigen' : 'Nur die ersten 10 zeigen';
+  if (!list.length) ol.appendChild(el('li', 'empty', 'Noch keine Strecken.'));
+
+  // Haltestellen
+  const st = $('stStops');
+  st.textContent = '';
+  [...stops.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).forEach(([key, n]) => {
+    const P = state.places[key], li = el('li'), row = el('div', 'tl-row');
+    row.append(el('span', 'tl-name', pname(key)), el('span', 'tl-val', n + '×'));
+    li.appendChild(row);
+    if (P && P.stop) li.appendChild(el('div', 'tl-sub', P.stop));
+    li.onclick = () => { if (hasPos(P) && map) map.flyTo([P.lat, P.lon], Math.max(map.getZoom(), 13)); };
+    st.appendChild(li);
+  });
+
+  // Jahre
+  const yb = $('stYears');
+  yb.textContent = '';
+  const years = Object.keys(perYear).sort().reverse();
+  const maxY = Math.max(1, ...years.map(y => perYear[y].m), undatedM);
+  years.forEach(y => yb.appendChild(barRow(y, fmtKm(perYear[y].m) + ' · ' + perYear[y].n + '×', perYear[y].m / maxY, 'var(--accent)')));
+  if (undatedTrips) yb.appendChild(barRow('ohne Datum', fmtKm(undatedM) + ' · ' + undatedTrips + '×', undatedM / maxY, '#56636e'));
+  if (!years.length) yb.insertBefore(el('p', 'hint', 'Trag bei deinen Fahrten ein Datum ein, dann siehst du hier deine Kilometer pro Jahr.'), yb.firstChild);
+
+  $('stNote').textContent = 'Kilometer werden entlang der berechneten Verläufe gemessen, Fußwege zählen mit.'
+    + (approxM > 0 ? ' ' + fmtKm(approxM) + ' davon sind vorerst Luftlinie, weil der Verlauf fehlt oder noch berechnet wird, und daher eher zu kurz.' : '');
+}
+$('stSegSort').onchange = () => renderStats2();
+$('stSegMore').onclick = () => { stSegLimit = stSegLimit === 10 ? 100000 : 10; renderStats2(); };
 
 // ================= Reiter =================
 function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
-  ['trips', 'places', 'data'].forEach(n => { $('tab-' + n).hidden = n !== name; });
+  ['trips', 'places', 'stats', 'data'].forEach(n => { $('tab-' + n).hidden = n !== name; });
+  if (name === 'stats') renderStats2();
   try { localStorage.setItem('reisekarte-tab', name); } catch (e) {}
 }
 document.querySelectorAll('.tab').forEach(t => { t.onclick = () => showTab(t.dataset.tab); });
@@ -2240,6 +2429,20 @@ recalcButton('recalcRail', ['zug'], 'Zugstrecken');
 $('colorsReset').onclick = () => { state.colors = {}; state.width = {}; save(); renderColors(); renderWidths(); drawAll(); renderTrips(); };
 
 // ================= Start =================
+// ---- Seitenleiste ein- und ausklappen ----
+function setFolded(f) {
+  $('app').classList.toggle('folded', f);
+  $('panelShow').hidden = !f;
+  const narrow = matchMedia('(max-width: 900px)').matches;
+  $('panelHide').textContent = narrow ? '▼\uFE0E' : '◀\uFE0E';
+  $('panelShow').textContent = narrow ? '▲\uFE0E' : '▶\uFE0E';
+  try { localStorage.setItem('reisekarte-folded', f ? '1' : '0'); } catch (e) {}
+  if (map) setTimeout(() => map.invalidateSize(), 0);
+  (f ? $('panelShow') : $('panelHide')).focus({ preventScroll: true });
+}
+$('panelHide').onclick = () => setFolded(true);
+$('panelShow').onclick = () => setFolded(false);
+
 const loaded = load();
 const mergedAtStart = mergeDuplicates();
 if (mergedAtStart) save();
@@ -2247,10 +2450,15 @@ form = newForm();
 $('hbf').checked = state.hbf;
 let startTab = 'trips';
 try { startTab = localStorage.getItem('reisekarte-tab') || 'trips'; } catch (e) {}
-showTab(['trips', 'places', 'data'].includes(startTab) ? startTab : 'trips');
+showTab(['trips', 'places', 'stats', 'data'].includes(startTab) ? startTab : 'trips');
 if (typeof L === 'undefined') {
   $('map').appendChild(el('div', 'maperr', 'Die Kartenbibliothek konnte nicht geladen werden. Prüf die Internetverbindung und lade die Seite neu.'));
 } else initMap();
+let startFolded = false;
+try { startFolded = localStorage.getItem('reisekarte-folded') === '1'; } catch (e) {}
+if (startFolded) { $('app').classList.add('folded'); $('panelShow').hidden = false; }
+{ const narrow = matchMedia('(max-width: 900px)').matches; $('panelHide').textContent = narrow ? '▼\uFE0E' : '◀\uFE0E'; $('panelShow').textContent = narrow ? '▲\uFE0E' : '▶\uFE0E'; }
+if (map) setTimeout(() => map.invalidateSize(), 0);
 renderForm();
 renderColors();
 renderWidths();
